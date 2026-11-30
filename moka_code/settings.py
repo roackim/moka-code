@@ -281,6 +281,11 @@ DEFAULT_UI_TOML = f"""\
 # tree_thoughts_and_calls = true        # draw them as a tree (┌─ ├─ └─) instead of bullets
 # show_banner = true                    # moka art in an empty transcript
 
+{_rule("Permission form")}
+
+# permission_default = "deny"           # choice on open (allow, deny)
+# permission_typing = "none"            # choice once you type a message (allow, deny, none)
+
 {_rule("Look")}
 
 ## The theme is chosen with /theme select (kept in state.toml).
@@ -487,6 +492,9 @@ _UI_SPEC: Dict[str, tuple[str, str, Any]] = {
     "indent_thoughts_and_calls": ("ui_indent_thoughts_and_calls", "int", 0),
     "tree_thoughts_and_calls": ("ui_tree_thoughts_and_calls", "bool", True),
     "show_banner": ("ui_show_banner", "bool", True),
+    # Permission form
+    "permission_default": ("ui_permission_default", "one_of:allow|deny", "deny"),
+    "permission_typing": ("ui_permission_typing", "one_of:allow|deny|none", "none"),
     # Look
     "use_bg_color": ("ui_use_bg_color", "bool", False),
     "app_global_padding": ("ui_app_global_padding", "int", 0),
@@ -1110,6 +1118,11 @@ def _coerce(kind: str, value: Any) -> tuple[Any, Optional[str]]:
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             return value, None
         return None, "must be a number of lines (0 or more)"
+    if kind.startswith("one_of:"):
+        choices = kind[len("one_of:"):].split("|")
+        if value in choices:
+            return value, None
+        return None, "must be one of " + ", ".join(f'"{c}"' for c in choices)
     return value, None
 
 

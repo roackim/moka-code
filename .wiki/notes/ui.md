@@ -148,8 +148,9 @@ atomically) is shared by `/export`, `/import` and autosave
   transcript needs beside what the model reads, outside `_API_FIELDS` (never
   sent): a tool entry's `outcome` (`completed`, `denied`, `cancelled`,
   `error`, `stopped` for a call a stop answered), `diff` (an `edit`'s),
-  `answer` (an `ask`'s `{choices, text}`) and `output` (the transcript's
-  short text when it differs from the model's, e.g. `User denied: …`; never a
+  `answer` (an `ask`'s `{choices, text}`), `rule` (the deny rule that blocked
+  it), `message` (what the user wrote in the permission form) and `output` (the transcript's
+  short text when it differs from the model's, e.g. `Invalid JSON …`; never a
   completed call's full output, so `o` shows the elided copy after resume);
   an assistant entry's `thought_seconds` (request → first answer or tool-call
   chunk; written by `Harness._answer_call` and the stream). An entry saved
@@ -1322,11 +1323,19 @@ Markdown tables (`| ... | ... |` with a `---` separator row) are detected by `Bl
 **Permission** (2026-11-03; it replaced the `AskPermissionMsg` line and its
 `[a]`/`[x]` actions): a `PermissionRequest` the user must decide opens the same
 form (`open_permission`) with one question, `<tool line header> — allow?`,
-rows `1. Allow` / `2. Deny`, titled `permission`. Typed text + Enter denies the
-call with that text as the reason (`Harness` puts `User denied: <text>` in the
-result the model reads); Esc asks *Dismiss* (= deny) as below; a stopped turn
-answers nothing. No `QuestionMsg` record: the tool line is the record
-(`QuestionForm.on_close`). The input's placeholder reads `a reason to deny…`.
+rows `1. Allow` / `2. Deny`, titled `permission` (`PermissionForm`; the
+`[bash.rules]` ask rule that triggered it, if any, on a second line `asked by
+rule: …`). A message typed in the input goes to the model with either choice
+(2026-11-30, `Harness.set_user_response(allowed, message)`; see
+[tools-and-permissions.md](./tools-and-permissions.md) for the texts).
+`ui.permission_default` (`deny`) is highlighted when the form opens, so Enter
+on an empty input denies and allowing takes ↑; once something is typed,
+`ui.permission_typing` (`none`) is highlighted: with `none`, Enter flashes
+`pick Allow or Deny (↑↓)` until ↑ (Allow) or ↓ (Deny) picks one. Esc asks
+*Dismiss* (= deny, no message) as below; a stopped turn answers nothing. No
+`QuestionMsg` record: the tool line is the record (`denied · rule …`, and the
+message as `✎ …` when unfolded). The input's placeholder reads `a message for
+the model (optional)…`.
 
 `events.Questions` (a run of adjacent `ask` calls, see
 [tools-and-permissions.md](./tools-and-permissions.md)) opens a `QuestionForm`

@@ -75,7 +75,7 @@ def test_stop_during_a_permission_prompt_drops_a_late_approval(tmp_path):
     async def scenario():
         await _stop_after(harness, 0.2)
         # The user presses allow on the stale prompt after stopping...
-        harness.set_user_response("approve")
+        harness.set_user_response(True)
         harness._abort_tool_calls([{"id": "c1"}])
         # ...which must not approve the next permission prompt.
         return harness._permission_gate._user_response_queue.empty()

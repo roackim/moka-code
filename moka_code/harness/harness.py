@@ -518,20 +518,26 @@ class Harness:
     def _answer_call(self, call_id: str, name: str, outcome: str, text: str,
                      output: Optional[str] = None, **facts) -> events.ToolResult:
         """Answer a tool call: ``text`` (what the model reads) goes in history
-        with the ``outcome`` and ``facts`` (``diff``, ``answer``) the transcript
-        is drawn from, live and on resume; outside ``_API_FIELDS``, never sent.
-        Returns the call's event, carrying ``output`` (what the transcript
-        shows) when given, else ``text``. A shown ``output`` other than ``text``
-        is kept too (bounded), except a completed call's: its full output is
-        shown live only, a resumed one shows ``text``."""
+        with the ``outcome`` and ``facts`` (``diff``, ``answer``, ``rule``,
+        ``message``) the transcript is drawn from, live and on resume; outside
+        ``_API_FIELDS``, never sent. Returns the call's event, carrying
+        ``output`` (what the transcript shows) when given, else ``text``. A
+        shown ``output`` other than ``text`` is kept too (bounded), except a
+        completed call's: its full output is shown live only, a resumed one
+        shows ``text``. A call the user allowed with a ``message`` tells the
+        model so, above its result."""
         if output is not None and output != text and outcome != "completed":
             facts["output"] = elide(output)
+        message = facts.get("message")
+        if message and outcome != "denied":
+            text = f"[TOOL APPROVED] Approved by the user. User message: {message}\n\n{text}"
         facts = {key: value for key, value in facts.items() if value}
         self._add_message_to_history("tool", text, tool_call_id=call_id, outcome=outcome, **facts)
         answer = facts.get("answer")
         return events.ToolResult(id=call_id, name=name, outcome=outcome,
                                  output=text if output is None else output,
-                                 answer=events.Answer(**answer) if answer else None)
+                                 answer=events.Answer(**answer) if answer else None,
+                                 rule=facts.get("rule", ""), message=message or "")
 
     def running_tools(self) -> List[RunningTool]:
         """The tool calls executing now (at most one)."""
@@ -568,9 +574,9 @@ class Harness:
         finally:
             self._answers = None
 
-    def set_user_response(self, text: str):
-        """Called by the UI when a response to a tool's prompt is ready."""
-        self._permission_gate.set_user_response(text)
+    def set_user_response(self, allowed: bool, message: str = ""):
+        """Called by the UI when the user answered a tool's prompt."""
+        self._permission_gate.set_user_response(allowed, message)
 
     def _abort_tool_calls(self, tool_calls_list: List[Dict[str, Any]]) -> None:
         """Clean up after a turn stopped during tool execution.
@@ -607,13 +613,9 @@ class Harness:
         self._permission_gate.clear_pending()
         self.state = AgentState.IDLE
 
-    async def _wait_for_user_input(self, prompt: str) -> str:
-        """Wait for the user to provide text via the UI."""
+    async def _wait_for_user_input(self, prompt: str) -> Tuple[bool, str]:
+        """Wait for the user's ``(allowed, message)`` via the UI."""
         return await self._permission_gate.wait_for_user_input(prompt)
-
-    def _check_tool_permission(self, tool_name: str, args: dict) -> str:
-        """Check tool permission status. Delegates to PermissionGate."""
-        return self._permission_gate.check(tool_name, args)
 
     def _build_permission_prompt(self, tool_name: str, args: dict) -> str:
         """Build a human-readable permission prompt for a tool call."""
@@ -1239,54 +1241,34 @@ class Harness:
                 yield self._answer_call(tool_call_id, tool_name, outcome, output, answer=answer)
                 continue
 
-            permission_decision = self._check_tool_permission(tool_name, args)
+            decision, rule = self._permission_gate.decide(tool_name, args)
             prompt = self._build_permission_prompt(tool_name, args)
             diff = await self._edit_preview(args) if tool_name == "edit" else ""
-
-            # Emit permission request (auto or user-facing)
-            if permission_decision == "ask":
-                # Need user input (asking from the request on: quitting at
-                # any point after it keeps the call for ``resume``)
-                self._asking = True
-                yield events.PermissionRequest(
-                    id=tool_call_id,
-                    name=tool_name,
-                    args=tool_args,
-                    prompt=prompt,
-                    auto=False,
-                    diff=diff,
-                )
-
-                # Wait for user response
-                user_response = await self._wait_for_user_input(prompt)
+            asked = decision == "ask"
+            # Decided by the role (auto) or asked: the user decides in the UI.
+            # Asking from the request on: quitting at any point after it keeps
+            # the call for ``resume``.
+            self._asking = asked
+            yield events.PermissionRequest(id=tool_call_id, name=tool_name, args=tool_args,
+                                           prompt=prompt, auto=not asked, diff=diff, rule=rule)
+            if asked:
+                approved, message = await self._wait_for_user_input(prompt)
                 self._asking = False
-                approved = user_response.lower() in ["approve", "yes", "y", "allow"]
-                # Anything but a plain yes / no is the user's reason to deny.
-                reason = ("" if user_response.lower() in ["deny", "no", "n", ""]
-                          else user_response.strip())
             else:
-                # Auto-approve or auto-deny
-                approved = (permission_decision == "allow")
-                reason = ""
-                yield events.PermissionRequest(
-                    id=tool_call_id,
-                    name=tool_name,
-                    args=tool_args,
-                    prompt=prompt,
-                    auto=True,
-                    diff=diff,
-                )
-            
-            # STEP 2: Emit denial
+                approved, message = decision == "allow", ""
+
             if not approved:
-                denial_reason = "User denied" if permission_decision == "ask" else "Auto-denied by security policy"
-                if reason:
-                    denial_reason += f": {reason}"
-                # Explicit, so the model knows what to do next.
-                result = f"[TOOL DENIED] The '{tool_name}' tool call was not executed. Reason: {denial_reason}. You should proceed with answering based on the information from other successful tool calls, or acknowledge the denial and ask if the user would like you to try a different approach."
-                logger.debug(f"Tool {tool_name} denied, sending explanation to LLM: {result[:100]}...")
-                yield self._answer_call(tool_call_id, tool_name, "denied", result,
-                                        output=denial_reason, diff=diff)
+                if asked:
+                    result = "[TOOL DENIED] Denied by the user." + (
+                        f" User message: {message}" if message else "")
+                elif rule:
+                    result = f'[TOOL DENIED] Blocked by user rule DENY "{rule}".'
+                else:
+                    result = f'[TOOL DENIED] The tool "{tool_name}" is disabled for this role.'
+                logger.debug(f"Tool {tool_name} denied: {result}")
+                # ``rule`` is recorded only when it denied the call (not when it asked).
+                yield self._answer_call(tool_call_id, tool_name, "denied", result, diff=diff,
+                                        rule="" if asked else rule, message=message)
                 continue
             
             # STEP 3: Execute tool
@@ -1356,7 +1338,7 @@ class Harness:
                         elide(f"[TOOL CANCELLED] The user stopped this command after "
                               f"{seconds}. Output so far:\n{partial}".rstrip()),
                         output=f"cancelled by the user after {seconds}\n{partial}".rstrip(),
-                        diff=diff)
+                        diff=diff, message=message)
                     continue
                 result = task.result()
 
@@ -1373,14 +1355,15 @@ class Harness:
 
                 # Bound what the model sees; the UI event keeps the full output.
                 yield self._answer_call(tool_call_id, tool_name, "completed", elide(result),
-                                        output=result, diff=diff)
+                                        output=result, diff=diff, message=message)
 
             except Exception as e:
                 # STEP 4: Error
                 error_msg = str(e)
                 self.debug_stream.log("TOOL_ERROR", {"call_id": tool_call_id, "error": error_msg})
                 yield self._answer_call(tool_call_id, tool_name, "error",
-                                        f"Error: {error_msg}", output=error_msg, diff=diff)
+                                        f"Error: {error_msg}", output=error_msg, diff=diff,
+                                        message=message)
 
         if tool_images:
             for n, image in enumerate(tool_images, start=1):

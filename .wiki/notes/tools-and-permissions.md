@@ -4,8 +4,10 @@ The tool system exposes file and shell operations to the LLM agent. Every tool
 call goes through the approval gate before execution.
 
 moka implements **no sandbox policy** — there is no permission engine, no
-command allowlist, no path confinement, no policy engine. A tool is either
-disabled, asks, or auto-approves. Isolation is the user's choice via a
+command allowlist, no path confinement. A tool is either disabled, asks, or
+auto-approves; a role's `[bash.rules]` (below) can only make a `bash` call
+stricter (ask, or deny), never allow one. They are a guard-rail against
+mistakes, not a boundary. Isolation is the user's choice via a
 per-project sandbox (`/sandbox`, containers/bubblewrap); see
 [sandbox.md](./sandbox.md), [security.md](./security.md), and
 `plans/sandbox_worker.md`.
@@ -122,16 +124,57 @@ LLM generates tool call
         ↓
 Harness._execute_tool_calls()
         ↓
-PermissionGate.check(tool, args)          ← the single decision point
+PermissionGate.decide(tool, args)         ← the single decision point
         ↓
   role's per-tool value: no → deny · ask → prompt · yes → allow
+  bash only: a [bash.rules] deny match → deny; else an ask match → prompt
         ↓
-  deny → blocked, error returned to the LLM
-  ask  → UI shows permission prompt, awaits user response
+  deny → blocked, the reason returned to the LLM
+  ask  → UI shows permission prompt, awaits (allowed, message)
   allow→ RegisteredTool.execute(args) → transport
         ↓
 result appended to conversation history
 ```
+
+What the model reads when a call is not simply run (2026-11-30):
+
+| Case | Tool result |
+|---|---|
+| a deny rule | `[TOOL DENIED] Blocked by user rule DENY "<pattern>".` |
+| the user denies | `[TOOL DENIED] Denied by the user.` (`+ User message: <message>`) |
+| the user allows with a message | `[TOOL APPROVED] Approved by the user. User message: <message>`, a blank line, the output |
+| a tool set to `no` | `[TOOL DENIED] The tool "<name>" is disabled for this role.` |
+
+A plain approval adds nothing. The history entry keeps `rule` (only a deny
+rule's) and `message` for the transcript (`denied · rule …`, `✎ <message>`).
+
+### Bash rules (`[bash.rules]`)
+
+```toml
+[tools]
+bash = "yes"
+
+[bash.rules]
+ask  = ["git push"]
+deny = ["git push *--force*", "rm -rf /"]
+```
+
+- Rules only escalate: deny > ask > the role's `bash` value. There is no
+  allow list on purpose: a pattern that matched too much would run what was
+  never approved, while an ask/deny that misses only falls back to the role.
+- A pattern is a glob (`*` `?` `[...]`, `*` crossing spaces) found **anywhere**
+  in the command, at word boundaries (`[\w-]`); a `*` at an edge lifts that
+  boundary. Commands and patterns are normalized first (quotes dropped,
+  whitespace collapsed). Nothing is split, so `cd x && git push`,
+  `bash -c "git push"`, `sudo git push` and `$(git push)` all match; a false
+  positive costs one prompt or denial (`permissions.matching_rule`).
+- With `bash = "ask"` the ask list changes nothing; with `bash = "no"` no rule
+  does, and `validate_roles` reports it. Other keys in `[bash]` /
+  `[bash.rules]`, and non-string entries, are load errors.
+- The permission form names the ask rule (`asked by rule: …`).
+- New role files carry a commented example section (`_bash_rules_section_lines`);
+  startup adds it to an existing file with no `[bash.rules]` line, set or
+  commented (`_migrate_role_file`), once.
 
 ## Roles (`roles.py`, `permissions.py`)
 

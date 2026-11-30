@@ -70,7 +70,8 @@ class PermissionRequest:
     ``auto`` is True when a configured policy made the decision without asking
     the user; False when the user must approve or deny. ``diff`` is the unified
     diff an ``edit`` would make, read before the decision ("" when unknown);
-    it is for the UI only, never sent to the model.
+    it is for the UI only, never sent to the model. ``rule``: the
+    ``[bash.rules]`` pattern that made the decision ("" when the role's value did).
     """
     id: str
     name: str
@@ -78,6 +79,7 @@ class PermissionRequest:
     prompt: str
     auto: bool = False
     diff: str = ""
+    rule: str = ""
 
 
 @dataclass
@@ -88,13 +90,17 @@ class ToolResult:
     user killed it, ``Harness.cancel_tool``, or dismissed an ``ask``),
     ``"stopped"`` (the turn was stopped first; replayed only), ``"error"`` or
     ``"unknown"`` (a session saved before outcomes were stored; replayed only).
-    ``answer``: an ``ask`` call's answer, when the user gave one.
+    ``answer``: an ``ask`` call's answer, when the user gave one. ``rule``: the
+    deny rule that blocked the call; ``message``: what the user wrote when
+    allowing or denying it.
     """
     id: str
     name: str
     outcome: str
     output: str = ""
     answer: Optional["Answer"] = None
+    rule: str = ""
+    message: str = ""
 
 
 @dataclass

@@ -62,6 +62,10 @@ class Role:
     #: Palette name or ``#rrggbb`` coloring the input bars and the status bar's
     #: role field while this role runs; empty keeps the theme's colors.
     color: str = ""
+    #: ``[bash.rules]``: glob patterns that make a ``bash`` call ask, or deny it
+    #: (``PermissionGate.decide``); they only ever escalate the ``bash`` value.
+    bash_ask: tuple[str, ...] = ()
+    bash_deny: tuple[str, ...] = ()
 
     def enabled_tool_names(self) -> set[str]:
         """Built-in tool names the model is allowed to see (anything but ``no``)."""
@@ -250,6 +254,8 @@ def _role_from_dict(name: str, data: dict[str, Any]) -> Role:
     for key, value in data.items():
         if key in _ROLE_SCALAR_KEYS or key in ("tools", "mcps"):
             continue
+        if key == "bash" and isinstance(value, dict):
+            continue                       # [bash.rules], below
         if key in _RETIRED_ROLE_KEYS:
             raise ValueError(f"roles/{name}.toml: {key} is replaced by {_RETIRED_ROLE_KEYS[key]}")
         add_tool(str(key), value)         # legacy flat tool line
@@ -277,6 +283,7 @@ def _role_from_dict(name: str, data: dict[str, Any]) -> Role:
         color, error = _coerce("color", color)
         if error:
             raise ValueError(f"roles/{name}.toml: color {error}")
+    rules = _bash_rules(name, data.get("bash"))
     return Role(
         name=name,
         description=str(data.get("description", "")),
@@ -287,7 +294,31 @@ def _role_from_dict(name: str, data: dict[str, Any]) -> Role:
         preserve_thinking=preserve,
         tool_timeout=timeout,
         color=color,
+        bash_ask=rules.get("ask", ()),
+        bash_deny=rules.get("deny", ()),
     )
+
+
+def _bash_rules(name: str, table: Any) -> dict[str, tuple[str, ...]]:
+    """The ``[bash.rules]`` lists (``ask``, ``deny``), validated."""
+    where = f"roles/{name}.toml"
+    if table is None:
+        return {}
+    if not isinstance(table, dict) or set(table) - {"rules"}:
+        raise ValueError(f"{where}: [bash] holds only a [bash.rules] table")
+    rules = table.get("rules", {})
+    if not isinstance(rules, dict):
+        raise ValueError(f"{where}: [bash.rules] must be a table")
+    unknown = sorted(set(rules) - {"ask", "deny"})
+    if unknown:
+        raise ValueError(f"{where}: [bash.rules] takes ask and deny, not {', '.join(unknown)}")
+    result = {}
+    for level, patterns in rules.items():
+        if (not isinstance(patterns, list)
+                or not all(isinstance(p, str) and p.strip() for p in patterns)):
+            raise ValueError(f"{where}: [bash.rules] {level} must be a list of non-empty strings")
+        result[level] = tuple(p.strip() for p in patterns)
+    return result
 
 
 _KEY_LINE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
@@ -394,6 +425,8 @@ def _migrate_role_file(path: Path) -> bool:
     registered_set = set(registered)
     has_tools = any(line.strip() == "[tools]" for line in lines)
     has_mcps = any(line.strip() == "[mcps]" for line in lines)
+    # Set or commented: either way the file already shows the rules.
+    has_bash_rules = any("[bash.rules]" in line for line in lines)
 
     if has_tools:
         start = next(i for i, line in enumerate(lines) if line.strip() == "[tools]")
@@ -404,9 +437,15 @@ def _migrate_role_file(path: Path) -> bool:
         changed = block_changed
         if block_changed:
             lines = lines[:start + 1] + block + lines[end:]
+        lines = [line if line.endswith("\n") else line + "\n" for line in lines]
+        if not has_bash_rules:
+            # Below the tools: before the MCP section (its heading and help).
+            at = _section_start(lines, "[mcps]") if has_mcps else len(lines)
+            section = [line + "\n" for line in _bash_rules_section_lines()]
+            lines[at:at] = section + ["\n"] if has_mcps else ["\n"] + section
+            changed = True
         if not has_mcps:
-            lines = [line if line.endswith("\n") else line + "\n" for line in lines]
-            lines += [line + "\n" for line in _mcp_section_lines()]
+            lines += ["\n"] + [line + "\n" for line in _mcp_section_lines()]
             changed = True
         if changed:
             path.write_text("".join(lines), encoding="utf-8")
@@ -442,11 +481,27 @@ def _migrate_role_file(path: Path) -> bool:
     if root:
         parts += [root, ""]
     parts += _tools_section_lines(processed)
+    if not has_bash_rules:
+        parts += [""] + _bash_rules_section_lines()
     if not has_mcps:
         parts += [""] + _mcp_section_lines()
     text = "\n".join(parts).rstrip("\n") + "\n"
     path.write_text(text, encoding="utf-8")
     return text != "".join(lines)
+
+
+def _section_start(lines: list[str], header: str) -> int:
+    """Where the section of table ``header`` begins: its ``##`` heading and
+    help lines above it included."""
+    def help_line(i: int) -> bool:
+        return i >= 0 and lines[i].lstrip().startswith("##")
+
+    start = next(i for i, line in enumerate(lines) if line.strip() == header)
+    # A blank line inside the block (heading, blank, help) belongs to it.
+    while start > 0 and (help_line(start - 1)
+                         or (not lines[start - 1].strip() and help_line(start - 2))):
+        start -= 1
+    return start
 
 
 def _is_tombstone(path: Path) -> bool:
@@ -520,12 +575,33 @@ def _role_template(role: Role) -> str:
         f"## (ask, the model's questions to you, is never confirmed: ask and yes both enable it)\n"
         f"[tools]\n\n"
         f"{tools}\n"
+        + "\n".join(_bash_rules_section_lines(role)) + "\n\n"
         f"{_rule('MCP servers')}\n\n"
         f"## One line per server from mcp.toml; unset = no. Every tool of a\n"
         f"## server shares its setting: no = disabled · ask = confirm · yes = auto.\n"
         f"[mcps]\n\n"
         f"{mcps}"
     )
+
+
+def _bash_rules_section_lines(role: Optional[Role] = None) -> list[str]:
+    """The ``[bash.rules]`` section: the role's rules, else a commented example
+    (new role files, and existing ones on startup, ``_migrate_role_file``)."""
+    import json
+    from moka_code.settings import _rule
+
+    lines = [
+        _rule("Bash rules"),
+        "",
+        "## Stricter, never looser: deny blocks a command, ask asks first.",
+        "## Globs (* ? [...]) matched anywhere in the command, on whole words.",
+    ]
+    if role is not None and (role.bash_ask or role.bash_deny):
+        return lines + ["[bash.rules]"] + [
+            f"{level.ljust(4)} = {json.dumps(list(patterns))}"
+            for level, patterns in (("ask", role.bash_ask), ("deny", role.bash_deny)) if patterns]
+    return lines + ["# [bash.rules]", '# ask  = ["git push"]',
+                    '# deny = ["git push *--force*", "rm -rf /"]']
 
 
 def ensure_role_file(name: str) -> Path:
@@ -583,7 +659,10 @@ def validate_roles() -> list[str]:
             errors.append(str(exc))
             continue
         try:
-            _role_from_dict(path.stem, data)
+            role = _role_from_dict(path.stem, data)
         except ValueError as exc:
             errors.append(str(exc))
+            continue
+        if (role.bash_ask or role.bash_deny) and role.permission_for("bash") == "no":
+            errors.append(f'roles/{path.stem}.toml: [bash.rules] has no effect while bash = "no"')
     return errors

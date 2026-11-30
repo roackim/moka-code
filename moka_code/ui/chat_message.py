@@ -528,6 +528,10 @@ class Message:
         self.tool_output: Optional[str] = None
         # Unified diff of an edit, read by the harness before the decision.
         self.tool_diff: Optional[str] = None
+        # The [bash.rules] pattern that asked for or denied the call, and what
+        # the user wrote when allowing or denying it.
+        self.tool_rule: str = ""
+        self.tool_message: str = ""
         # "drafting" | "running" | "completed" | "error" | "denied" | "cancelled"
         self.tool_status: Optional[str] = None
         self.show_output: bool = False  # Toggle for output visibility ('o')
@@ -1249,6 +1253,12 @@ class Message:
                     else:
                         lines.append(f"{color}{prefix}{theme.reset()}{clipped}")
 
+        if not is_compact and self.tool_message:
+            # What the user wrote when allowing or denying the call.
+            for i, line in enumerate(self.tool_message.splitlines()):
+                prefix = "✎ " if i == 0 else "  "
+                lines.append(f"{theme.USER_TEXT}{prefix}{_clip(line, width - 2)}{theme.reset()}")
+
         if state == "running" and self.live_output:
             tail = [line for line in self.live_output if line.strip()][-_LIVE_TAIL:]
             lines += [f"{theme.MUTED}{_clip(line, width)}{theme.reset()}" for line in tail]
@@ -1315,7 +1325,7 @@ class Message:
             elapsed = time.perf_counter() - self._run_started_at
             return f"running {int(elapsed)}s" if elapsed >= _RUNNING_AFTER else ""
         if state == "denied":
-            return "denied"
+            return f"denied · rule {self.tool_rule}" if self.tool_rule else "denied"
         if state == "cancelled":
             return "cancelled"
         if state == "error":

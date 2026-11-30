@@ -85,8 +85,8 @@ def test_a_resumed_conversation_is_drawn_as_it_was_live(tmp_path, monkeypatch):
     assert {cid: m["outcome"] for cid, m in results.items()} == {
         "c1": "completed", "c2": "error", "c3": "denied", "c4": "completed", "c5": "completed"}
     assert results["c4"]["diff"] and results["c5"]["answer"] == {"choices": ["A"], "text": ""}
-    assert results["c3"]["content"].startswith("[TOOL DENIED]")         # the model's text
-    assert results["c3"]["output"] == "Auto-denied by security policy"  # the transcript's
+    assert results["c3"]["content"] == '[TOOL DENIED] The tool "bash" is disabled for this role.'
+    assert results["c2"]["output"].startswith("Invalid JSON")   # the transcript's, not the model's
     [thought] = [m for m in harness.history if m.get("reasoning")]
     assert isinstance(thought["thought_seconds"], float)
     request = harness._request_messages()

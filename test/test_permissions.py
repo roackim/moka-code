@@ -204,7 +204,7 @@ class TestHarnessReadPermissionFlow:
         assert isinstance(events[2], harness_events.ToolResult)
         assert events[1].auto is True
         assert events[2].outcome == "denied"
-        assert events[2].output == "Auto-denied by security policy"
+        assert events[2].output == '[TOOL DENIED] The tool "read" is disabled for this role.'
         assert read_tool.called is False
         denial_content = messages[-1]["content"]
         assert "[TOOL DENIED]" in denial_content
@@ -213,14 +213,14 @@ class TestHarnessReadPermissionFlow:
         role = Role(name="r", tools={"read": "ask"})
         read_tool = StubReadTool("content")
         harness = _build_harness_stub(tmp_path, read_tool, role)
-        harness.set_user_response("no")
+        harness.set_user_response(False)
 
         events, messages = run_harness_tool_call(harness, _read_call("call_2"))
 
         assert isinstance(events[0], harness_events.ToolCall)
         assert events[1].auto is False
         assert events[2].outcome == "denied"
-        assert events[2].output == "User denied"
+        assert events[2].output == "[TOOL DENIED] Denied by the user."
         assert read_tool.called is False
 
     @staticmethod
@@ -261,7 +261,7 @@ class TestHarnessReadPermissionFlow:
         harness = _build_harness_stub(tmp_path, read_tool, role)
         self._quit_while_asking(harness, quitting=True)
         harness.keep_pending = False
-        harness.set_user_response("approve")
+        harness.set_user_response(True)
         looped = []
 
         async def loop():
@@ -278,19 +278,29 @@ class TestHarnessReadPermissionFlow:
         assert asking and asking[0].auto is False
         assert read_tool.called and looped and harness.pending_tool_calls() == []
 
-    def test_a_typed_reason_reaches_the_model(self, tmp_path):
-        """2026-11-03: text typed in the permission form denies with it."""
+    def test_a_message_reaches_the_model_with_the_decision(self, tmp_path):
+        """2026-11-30: a message typed in the permission form goes to the
+        model with the decision, denied or approved (approved: above the
+        output), and is kept for the transcript."""
         role = Role(name="r", tools={"read": "ask"})
         read_tool = StubReadTool("content")
         harness = _build_harness_stub(tmp_path, read_tool, role)
-        harness.set_user_response("read b.txt instead")
+        harness.set_user_response(False, "read b.txt instead")
 
         events, messages = run_harness_tool_call(harness, _read_call("call_3"))
 
-        assert events[2].outcome == "denied"
-        assert events[2].output == "User denied: read b.txt instead"
-        assert "read b.txt instead" in messages[-1]["content"]
+        assert events[2].outcome == "denied" and events[2].message == "read b.txt instead"
+        assert messages[-1]["content"] == (
+            "[TOOL DENIED] Denied by the user. User message: read b.txt instead")
         assert read_tool.called is False
+
+        harness.set_user_response(True, "only this once")
+        events, messages = run_harness_tool_call(harness, _read_call("call_4"))
+
+        assert events[-1].outcome == "completed" and events[-1].output == "content"
+        assert messages[-1]["content"] == (
+            "[TOOL APPROVED] Approved by the user. User message: only this once\n\ncontent")
+        assert harness.history[-1]["message"] == "only this once"
 
     def test_allow_executes_tool(self, tmp_path):
         role = Role(name="r", tools={"read": "yes"})
@@ -313,8 +323,8 @@ class TestHarnessReadPermissionFlow:
         read_tool = StubReadTool("content")
         harness = _build_harness_stub(tmp_path, read_tool, role)
         # Pre-answer both prompts as denials so the run is deterministic.
-        harness.set_user_response("no")
-        harness.set_user_response("no")
+        harness.set_user_response(False)
+        harness.set_user_response(False)
 
         calls = [_read_call("call_1"), _read_call("call_2")]
 

@@ -5,15 +5,18 @@ A :class:`~moka_code.harness.roles.Role` maps each tool name to ``"no"``,
 the harness decision (``"allow"`` / ``"ask"`` / ``"deny"``) and owns the queue
 the UI uses to deliver the user's answer on the ``ask`` path.
 
-There is no permission engine: no profiles, no command allowlists, no path
-confinement.  moka implements no sandbox — the user runs moka inside their own
-container or accepts the ``ask`` prompts (see ``plans/containerization.md``).
+A role's ``[bash.rules]`` (``ask`` / ``deny`` glob lists) can only escalate a
+``bash`` call: deny > ask > the role's value. There is no allow list: a rule
+that matched too much would run what was never approved. The rules are a
+guard-rail against mistakes, not a boundary (a model can always word a command
+around them); the sandbox is the boundary.
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import Optional, TYPE_CHECKING
+import re
+from typing import Iterable, Optional, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from moka_code.harness.roles import Role
@@ -36,6 +39,48 @@ def build_prompt(tool_name: str, args: dict) -> str:
     return f"Allow {tool_name}?"
 
 
+#: Characters that belong to a word for a rule's boundaries (``git-push`` is
+#: one word, so ``push`` does not match it; ``/usr/bin/rm`` holds ``rm``).
+_WORD = r"[\w\-]"
+
+
+def _normalize(text: str) -> str:
+    """Quotes dropped, whitespace collapsed: ``git  "push"`` reads ``git push``."""
+    return " ".join(text.replace('"', "").replace("'", "").split())
+
+
+def _rule_regex(pattern: str) -> "re.Pattern[str]":
+    """A rule as a regex: a glob (``*`` ``?`` ``[...]``, ``*`` crossing spaces)
+    found anywhere in the command, at word boundaries; a ``*`` at either edge
+    lifts that boundary."""
+    pattern = _normalize(pattern)
+    body, i = "", 0
+    while i < len(pattern):
+        char = pattern[i]
+        if char == "*":
+            body += ".*"
+        elif char == "?":
+            body += "."
+        elif char == "[" and "]" in pattern[i + 2:]:
+            end = pattern.index("]", i + 2)
+            inner = pattern[i + 1:end]
+            body += "[" + ("^" + re.escape(inner[1:]) if inner.startswith("!")
+                           else re.escape(inner)) + "]"
+            i = end
+        else:
+            body += re.escape(char)
+        i += 1
+    start = "" if pattern.startswith("*") else f"(?<!{_WORD})"
+    end = "" if pattern.endswith("*") else f"(?!{_WORD})"
+    return re.compile(start + body + end, re.DOTALL)
+
+
+def matching_rule(command: str, patterns: Iterable[str]) -> str:
+    """The first of ``patterns`` that matches ``command``, else ``""``."""
+    command = _normalize(command)
+    return next((p for p in patterns if _rule_regex(p).search(command)), "")
+
+
 class PermissionGate:
     """Maps a role's per-tool setting to a decision and handles ``ask``.
 
@@ -54,12 +99,13 @@ class PermissionGate:
         """Replace the active role policy for a conversation."""
         self._role = role
 
-    def set_user_response(self, text: str) -> None:
-        """Called by the UI when a response to a tool's prompt is ready."""
-        self._user_response_queue.put_nowait(text)
+    def set_user_response(self, allowed: bool, message: str = "") -> None:
+        """Called by the UI when the user answered a tool's prompt: allowed or
+        not, with the message they typed (sent to the model either way)."""
+        self._user_response_queue.put_nowait((allowed, message.strip()))
 
-    async def wait_for_user_input(self, prompt: str) -> str:
-        """Wait for the user to provide text via the UI."""
+    async def wait_for_user_input(self, prompt: str) -> Tuple[bool, str]:
+        """Wait for the user's ``(allowed, message)``."""
         return await self._user_response_queue.get()
 
     def clear_pending(self) -> None:
@@ -78,12 +124,26 @@ class PermissionGate:
 
     def check(self, tool_name: str, args: dict) -> str:
         """Return ``"allow"``, ``"ask"`` or ``"deny"`` for a tool call."""
-        value = self._role.permission_for(tool_name) if self._role else "no"
-        if value == "yes":
-            return "allow"
-        if value == "ask":
-            return "ask"
-        return "deny"
+        return self.decide(tool_name, args)[0]
+
+    def decide(self, tool_name: str, args: dict) -> Tuple[str, str]:
+        """``(decision, rule)``: the decision and the ``[bash.rules]`` pattern
+        that made it (``""`` when the role's value did)."""
+        role = self._role
+        value = role.permission_for(tool_name) if role else "no"
+        if value == "no":
+            return "deny", ""
+        if tool_name == "bash":
+            command = args.get("command")
+            command = command if isinstance(command, str) else ""
+            rule = matching_rule(command, role.bash_deny)
+            if rule:
+                return "deny", rule
+            if value == "yes":
+                rule = matching_rule(command, role.bash_ask)
+                if rule:
+                    return "ask", rule
+        return ("allow" if value == "yes" else "ask"), ""
 
 
 __all__ = [

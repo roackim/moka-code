@@ -191,11 +191,14 @@ def turn_events(entry: Dict[str, Any], results: Dict[str, Dict[str, Any]]) -> It
             continue
         if name != ask.NAME:
             yield events.PermissionRequest(id=call_id, name=name, args=args, prompt="",
-                                           auto=True, diff=result.get("diff") or "")
+                                           auto=True, diff=result.get("diff") or "",
+                                           rule=result.get("rule") or "")
         answer = result.get("answer")
         yield events.ToolResult(id=call_id, name=name, outcome=outcome,
                                 output=result.get("output") or result.get("content") or "",
-                                answer=events.Answer(**answer) if answer else None)
+                                answer=events.Answer(**answer) if answer else None,
+                                rule=result.get("rule") or "",
+                                message=result.get("message") or "")
 
 
 def _question(call_id: str, args: str):

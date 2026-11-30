@@ -311,15 +311,19 @@ def test_role_template_layout_and_uncommentable_settings():
     assert template.index("## ── Technical settings ") < template.index("[tools]")
     assert template.index("## ── Tools ") < template.index('read = "yes"')
     assert 'read = "yes"\nbash = "ask"\n' in template
-    assert template.index("## ── MCP servers ") > template.index("[tools]")
+    assert (template.index("[tools]") < template.index("## ── Bash rules ")
+            < template.index("## ── MCP servers "))
     assert [l for l in template.splitlines() if l.startswith("# ")] == [
         '# color = "USER"', "# require_sandbox = true", "# tool_timeout = 300",
-        '# github = "ask"']
+        "# [bash.rules]", '# ask  = ["git push"]',
+        '# deny = ["git push *--force*", "rm -rf /"]', '# github = "ask"']
     uncommented = re.sub(r"^# ", "", template, flags=re.M)
     loaded = toml.loads(uncommented)
     assert loaded["require_sandbox"] is True and loaded["preserve_thinking"] is True
     assert loaded["tool_timeout"] == 300
     assert loaded["color"] == "USER"
+    assert loaded["bash"]["rules"] == {"ask": ["git push"],
+                                       "deny": ["git push *--force*", "rm -rf /"]}
     assert "require_sandbox = true\n" in roles_module._role_template(
         Role(name="x", require_sandbox=True))
     assert 'color = "WARNING"\n' in roles_module._role_template(Role(name="x", color="WARNING"))

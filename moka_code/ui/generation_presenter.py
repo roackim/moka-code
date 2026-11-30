@@ -270,12 +270,13 @@ class TranscriptWriter:
         msg.tool_name = event.name
         msg.tool_args = event.args
         msg.tool_diff = event.diff or None
+        msg.tool_rule = event.rule
         # Decided by the role: it runs. Else the user decides in the form
         # above the input; the line waits unfolded.
         msg.set_tool_status("running" if event.auto else "asking")
         msg.rebuild_tool_display()
         if not event.auto:
-            question_form.open_permission(self.app, msg)
+            question_form.open_permission(self.app, msg, event.rule)
         self.current_msg = msg
         self.current_msg_type = type(msg.type)
 
@@ -303,6 +304,8 @@ class TranscriptWriter:
             # The outcome (denied / error reason / exit code) is on the
             # collapsed line; the full output stays behind ``o``.
             msg.tool_output = event.output
+            msg.tool_rule = event.rule
+            msg.tool_message = event.message
             msg.set_tool_status(_TOOL_STATUS.get(event.outcome, "error"))
             msg.finalize()
         self.app.refresh_status_bar()           # {shells}

@@ -260,26 +260,76 @@ def open_form(app, items, form: Optional[QuestionForm] = None) -> None:
     _refresh(app)
 
 
-def open_permission(app, message) -> None:
-    """Ask whether the tool call on ``message`` (waiting, ``asking``) may run:
-    Allow runs it; Deny, typed text (the reason, sent to the model) or
-    dismissing deny it; a stopped turn answers nothing."""
+class PermissionForm(QuestionForm):
+    """Allow / Deny for one tool call, with a message the user may type: it is
+    sent to the model with either choice. ``ui.permission_default`` is the
+    choice highlighted when the form opens, ``ui.permission_typing`` the one
+    highlighted once something is typed (``none``: Enter waits for ↑↓)."""
+
+    title = "permission"
+    own = "a message for the model (optional)"
+    dismiss_note = "The call is denied."
+
+    def __init__(self, header: str, rule: str = ""):
+        from moka_code import settings
+
+        question = f"{header} — allow?" + (f"\nasked by rule: {rule}" if rule else "")
+        super().__init__([events.Question(id="permission", question=question,
+                                          options=[_ALLOW, _DENY])])
+        config = settings.config
+        self.highlight[0] = 0 if config.ui_permission_default == "allow" else 1
+        self._typing_default = {"allow": 0, "deny": 1}.get(config.ui_permission_typing)
+        # While a message is typed: the choice highlighted (None: none yet).
+        self.typing_pick: Optional[int] = None
+        self.typing = False
+
+    def show(self, menu, typing: bool = False) -> None:
+        if typing and not self.typing:
+            self.typing_pick = self._typing_default    # typing started
+        self.typing = typing
+        super().show(menu, typing)
+        if typing and not self.confirming:
+            menu.selected_index = -1 if self.typing_pick is None else self.typing_pick
+
+    def move_option(self, step: int) -> None:
+        if self.typing and not self.confirming:
+            self.typing_pick = (0 if step < 0 else 1) if self.typing_pick is None else 1 - self.typing_pick
+        else:
+            super().move_option(step)
+
+    def enter(self, text: str) -> str:
+        """Enter applies the highlighted choice with the typed message;
+        ``"pick"`` when a message is typed and nothing is highlighted."""
+        text = text.strip()
+        choice = self.typing_pick if text else self.highlight[0]
+        if choice is None:
+            return "pick"
+        self.picked[0], self.texts[0] = [choice], text
+        return "send"
+
+    def hint(self, typing: bool = False) -> str:
+        if self.confirming or not typing:
+            return ("↑↓ choose · [ENTER] confirm · [ESC] keep answering" if self.confirming
+                    else "↑↓ allow / deny · [ENTER] confirm · or type a message · [ESC] dismiss")
+        return "↑↓ allow / deny · [ENTER] send with your message · [ESC] dismiss"
+
+
+def open_permission(app, message, rule: str = "") -> None:
+    """Ask whether the tool call on ``message`` (waiting, ``asking``) may run
+    (``rule``: the ``[bash.rules]`` pattern that asked). Allow runs it, Deny or
+    dismissing denies it; a typed message goes to the model with either. A
+    stopped turn answers nothing."""
     header = strip_ansi(message.base_text).split("\n", 1)[0]
-    form = QuestionForm([events.Question(id="permission", question=f"{header} — allow?",
-                                         options=[_ALLOW, _DENY])])
-    form.title = "permission"
-    form.own = "a reason to deny"
-    form.keep = "deny with this reason"
-    form.dismiss_note = "The call is denied."
+    form = PermissionForm(header, rule)
 
     def answer(outcome: str) -> None:
         if outcome == "stopped":
             return
-        allowed = outcome == "sent" and form.picked[0] == [0] and not form.texts[0]
+        allowed = outcome == "sent" and form.picked[0] == [0]
         if allowed:
             message.set_tool_status("running")
             message.rebuild_tool_display()
-        app.agent.set_user_response("approve" if allowed else form.texts[0] or "deny")
+        app.agent.set_user_response(allowed, form.texts[0] if outcome == "sent" else "")
 
     form.on_close = answer
     open_form(app, None, form)
@@ -361,8 +411,9 @@ def _confirm(app) -> None:
 def _enter(app) -> None:
     form = app.question_form
     result = form.enter(app.input_component.buffer.expanded_text())
-    if result == "write":
-        app.flash_hint("type your answer first")
+    if result in ("write", "pick"):
+        app.flash_hint("type your answer first" if result == "write"
+                       else "pick Allow or Deny (↑↓)")
         return
     app.input_component.clear()
     if result == "send":

@@ -69,7 +69,7 @@ class TestPermissionForm:
     def _asking(responses):
         """An app inside a generation stopped at a permission request."""
         agent = StubAgent()
-        agent.set_user_response = responses.append
+        agent.set_user_response = lambda allowed, message="": responses.append((allowed, message))
         ui = chatTUI(agent)
 
         async def chat(_, attached=None, prompt=None):
@@ -101,28 +101,41 @@ class TestPermissionForm:
         return asyncio.run(scenario())
 
     def test_allow_runs_the_call(self):
+        """2026-11-30: the form opens on Deny (``ui.permission_default``):
+        allowing takes ↑ first."""
         responses = []
         ui = self._asking(responses)
-        seen, state = self._run(ui, lambda ui: ui.handle_global_input("\r"))
+
+        def allow(ui):
+            assert ui.question_menu.selected_index == 1             # Deny
+            ui.handle_global_input("\x1b[A")
+            ui.handle_global_input("\r")
+
+        seen, state = self._run(ui, allow)
         assert seen == ("permission", ["1. Allow", "2. Deny"], "asking")
-        assert responses == ["approve"] and state == "running"
+        assert responses == [(True, "")] and state == "running"
         assert not any(m.type.name == "question" for m in ui.chat_history_panel.messages)
 
-    def test_deny_and_a_typed_reason(self):
+    def test_enter_denies_and_a_message_goes_with_either_choice(self):
+        """2026-11-30: a typed message goes with Allow or Deny; once typing,
+        nothing is highlighted (``ui.permission_typing = "none"``), so Enter
+        waits until ↑ (allow) or ↓ (deny) picks one."""
         responses = []
+        self._run(self._asking(responses), lambda ui: ui.handle_global_input("\r"))
 
-        def deny(ui):
-            ui.handle_global_input("\x1b[B")
-            ui.handle_global_input("\r")
+        def message(pick):
+            def answer(ui):
+                ui.input_component.update("use make -j4")
+                ui.handle_global_input("\r")                         # nothing picked yet
+                assert ui.question_form is not None
+                assert ui.action_bar.hint == "pick Allow or Deny (↑↓)"
+                ui.handle_global_input(pick)
+                ui.handle_global_input("\r")
+            return answer
 
-        self._run(self._asking(responses), deny)
-
-        def reason(ui):
-            ui.input_component.update("use make -j4")
-            ui.handle_global_input("\r")
-
-        self._run(self._asking(responses), reason)
-        assert responses == ["deny", "use make -j4"]
+        self._run(self._asking(responses), message("\x1b[B"))
+        self._run(self._asking(responses), message("\x1b[A"))
+        assert responses == [(False, ""), (False, "use make -j4"), (True, "use make -j4")]
 
     def test_the_waiting_line_is_unfolded_in_the_permission_color(self):
         from moka_code.ui.chat_message import Message
