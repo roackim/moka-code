@@ -119,11 +119,6 @@ def test_a_form_is_filled_question_by_question_then_sent_all_at_once():
     }]
     assert ui.question_form is None
     assert not ui.compositor or ui.question_menu not in ui.compositor.overlays
-    assert ui.chat_history_panel.messages[-1].base_text.splitlines() == [
-        "Which database? → SQLite",
-        "Which tests? → unit, slow · ✎ on CI",
-        "Name? → ✎ moka",
-    ]
     assert ui.action_bar.hint.startswith("[/] command")
 
 
@@ -188,15 +183,43 @@ def test_escape_asks_before_dismissing_and_a_command_line_still_runs():
 
     assert ui.agent.answered == [None]
     assert ui.input_component.placeholder == ""
-    assert ui.chat_history_panel.messages[-1].base_text.splitlines() == [
-        "Which database? → dismissed", "Name? → dismissed"]
 
 
-def test_a_stopped_turn_folds_the_form_without_answering():
+def test_a_stopped_turn_closes_the_form_without_answering():
+    ui, _, _ = _ui(DB)
+    before = len(ui.chat_history_panel.messages)
+    question_form.close_form(ui, "stopped")
+    assert ui.agent.answered == [] and ui.question_form is None
+    assert len(ui.chat_history_panel.messages) == before    # the record is the writer's
+
+
+def test_the_record_is_drawn_from_the_answered_calls():
+    """2026-11-30: the transcript record comes from the ``ask`` calls'
+    results (``TranscriptWriter``), live and on resume alike: one line per
+    call in one record, the answer as picked / written, a question the turn
+    ended on ``stopped``. An own answer of several lines stays whole
+    (2026-11-03: a resumed one was cut to its first line)."""
+    import json
+    from moka_code.ui.generation_presenter import TranscriptWriter
+    from moka_code.ui.tui.msg_types import QuestionMsg
+
     ui, _, _ = _ui(DB)
     question_form.close_form(ui, "stopped")
-    assert ui.agent.answered == []
-    assert ui.chat_history_panel.messages[-1].base_text == "Which database? → stopped"
+    writer = TranscriptWriter(ui)
+    own = "keep the old loader\nuntil the migration is done\n\nthen drop it"
+    for question, result in ((DB, events.Answer(["SQLite"], own)), (TESTS, None), (NAME, None)):
+        args = json.dumps({"question": question.question, "options": question.options})
+        writer.handle(events.ToolCall(id=question.id, name="ask", args=args))
+        if question is DB:
+            writer.handle(events.ToolResult(id=question.id, name="ask", outcome="completed",
+                                            answer=result))
+        elif question is TESTS:
+            writer.handle(events.ToolResult(id=question.id, name="ask", outcome="cancelled"))
+    writer.finish()
+
+    [record] = [m for m in ui.chat_history_panel.messages if isinstance(m.type, QuestionMsg)]
+    assert record.base_text == "\n".join([f"Which database? → SQLite · ✎ {own}",
+                                          "Which tests? → dismissed", "Name? → stopped"])
 
 
 def test_the_folded_record_colors_the_question_and_the_answer():
@@ -206,9 +229,7 @@ def test_the_folded_record_colors_the_question_and_the_answer():
     from moka_code.ui.tui.colors import theme
     from moka_code.ui.tui.msg_types import QuestionMsg
 
-    ui, _, _ = _ui(DB)
-    lines = ui.question_form.folded_lines("dismissed")
-    line, spans = lines[0]
+    line, spans = question_form.record_line("Which database?", "dismissed", False)
     assert line == "Which database? → dismissed"
     assert spans[0] == (0, len("Which database?"), "PERMISSION")
     assert spans[-1][2] == "MUTED"                    # no answer: muted
@@ -236,18 +257,6 @@ def test_a_blank_line_in_an_answer_keeps_the_rows_after_it_colored():
                          "Which database? → ✎ postgres\n\nbecause we run it\nPort? → 5432")
     assert rows["because we run it"] == [(0, 17, "USER_TEXT")]
     assert rows["Port? → 5432"] == second[1]
-
-
-def test_a_resumed_record_keeps_a_long_own_answer_whole():
-    """2026-11-03: on resume / import an own answer of several lines was cut
-    to its first one (only lines starting ``The user wrote:`` were read)."""
-    from moka_code.harness import ask
-
-    own = "keep the old loader\nuntil the migration is done\n\nthen drop it"
-    _, text = ask.result(events.Answer(choices=["old"], text=own), dismissed=False)
-    assert question_form.answer_from_result(text) == (f"old · ✎ {own}", True)
-    _, text = ask.result(events.Answer(choices=["old"], text=""), dismissed=False)
-    assert question_form.answer_from_result(text) == ("old", True)
 
 
 def test_the_open_form_shrinks_the_history_instead_of_covering_it():

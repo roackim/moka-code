@@ -18,7 +18,9 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+from moka_code.harness import ask, events
 
 History = List[Dict[str, Any]]
 
@@ -150,3 +152,54 @@ def prune(workspace: str, keep: int) -> None:
             session.path.unlink()
         except OSError:
             pass
+
+
+# -- replay ----------------------------------------------------------------
+
+def tool_results(history: History) -> Dict[str, Dict[str, Any]]:
+    """Each answered tool call's ``tool`` entry, by call id."""
+    return {entry["tool_call_id"]: entry for entry in history
+            if entry.get("role") == "tool" and entry.get("tool_call_id")}
+
+
+def turn_events(entry: Dict[str, Any], results: Dict[str, Dict[str, Any]]) -> Iterator[events.Event]:
+    """The events that drew assistant ``entry`` live, rebuilt from history so
+    a resumed transcript is drawn by the same code (``results``:
+    ``tool_results``). A call without a result (moka quit while it waited for
+    approval) is only announced: ``Harness.resume`` asks again; an ``ask``
+    without one is left out, its form opens again. An invalid ``ask`` is left
+    out too: live, its error was a notice, not a transcript line. A result
+    saved before outcomes were stored has the outcome ``unknown``."""
+    yield events.Start(message_id=entry.get("id") or "", role="assistant")
+    if entry.get("reasoning"):
+        yield events.Reasoning(text=entry["reasoning"], seconds=entry.get("thought_seconds"))
+    if entry.get("content"):
+        yield events.Token(text=entry["content"])
+    for call in entry.get("tool_calls") or []:
+        function = call.get("function") if isinstance(call, dict) else None
+        if not isinstance(function, dict):
+            continue
+        call_id, name = call.get("id") or "", function.get("name") or "unknown"
+        args = function.get("arguments") or "{}"
+        result = results.get(call_id)
+        outcome = (result or {}).get("outcome") or "unknown"
+        if name == ask.NAME and (result is None or outcome == "error"
+                                 or not isinstance(_question(call_id, args), events.Question)):
+            continue
+        yield events.ToolCall(id=call_id, name=name, args=args)
+        if result is None:
+            continue
+        if name != ask.NAME:
+            yield events.PermissionRequest(id=call_id, name=name, args=args, prompt="",
+                                           auto=True, diff=result.get("diff") or "")
+        answer = result.get("answer")
+        yield events.ToolResult(id=call_id, name=name, outcome=outcome,
+                                output=result.get("output") or result.get("content") or "",
+                                answer=events.Answer(**answer) if answer else None)
+
+
+def _question(call_id: str, args: str):
+    try:
+        return ask.parse(call_id, json.loads(args))
+    except (json.JSONDecodeError, TypeError):
+        return None

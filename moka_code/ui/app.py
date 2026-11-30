@@ -575,14 +575,10 @@ class chatTUI(ChatActionHandlers):
 
     def resume_turn(self) -> None:
         """A loaded conversation ends in calls without a result (moka quit
-        while one waited for approval): their restored lines become the live
-        ones and the turn carries on (``Harness.resume``), asking again."""
-        for call in self.agent.pending_tool_calls():
-            line = next((m for m in reversed(self.chat_history_panel.messages)
-                         if m.is_tool_message() and call["id"] in (m.harness_message_ids or [])),
-                        None)
-            if line is not None:
-                self.active_tool_messages[call["id"]] = line
+        while one waited for approval): the turn carries on
+        (``Harness.resume``), asking again. Their restored lines are still in
+        ``active_tool_messages`` (``generation_presenter.Replay``), so the live
+        writer takes them over."""
         self._ensure_worker()
         self.message_queue.put_nowait((None, None, []))
 

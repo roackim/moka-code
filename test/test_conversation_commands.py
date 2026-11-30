@@ -1,10 +1,9 @@
 import asyncio
 import json
-from types import SimpleNamespace
 
 from moka_code.harness.roles import Role
+from moka_code.ui.chat_history_panel import ChatHistoryPanel
 from moka_code.ui.commands.conversation import conversation_export, conversation_import
-from moka_code.ui.tui.msg_types import UserMsg
 
 
 class FakeAgent:
@@ -16,36 +15,14 @@ class FakeAgent:
         self.role = role
 
 
-class FakePanel:
-    def __init__(self):
-        self.messages = []
-
-    def add_message(self, *args, **kwargs):
-        msg = SimpleNamespace(
-            text=args[0] if args else "",
-            harness_message_ids=kwargs.get("harness_message_ids"),
-            type=kwargs.get("msg_type"),
-            tool_name=None, tool_args=None, tool_output=None,
-            tool_status=None, show_output=True,
-            rebuild_tool_display=lambda: None, finalize=lambda: None,
-            set_collapsed=lambda *a, **k: None,
-        )
-        self.messages.append(msg)
-        return msg
-
-    def add_user_message(self, text, attached=(), harness_message_ids=None, prompt=None):
-        msg = self.add_message(text, msg_type=UserMsg(), harness_message_ids=harness_message_ids)
-        msg.attached = list(attached)
-        return msg
-
-    def clear(self):
-        self.messages.clear()
-
-
 class FakeUI:
     def __init__(self):
         self.agent = FakeAgent()
-        self.chat_history_panel = FakePanel()
+        self.chat_history_panel = ChatHistoryPanel()
+        self.active_tool_messages = {}
+
+    def refresh_status_bar(self):
+        pass
 
     def switch_role(self, role):
         self.agent.set_role(role)
@@ -114,7 +91,7 @@ def test_conversation_import_defaults_role_when_missing(tmp_path, monkeypatch):
     # Defaulted to 'agent' and warned in the chat.
     assert ui.agent.role.name == "agent"
     assert ui.agent.history == history
-    all_text = "\n".join(m.text for m in ui.chat_history_panel.messages)
+    all_text = "\n".join(m.base_text for m in ui.chat_history_panel.messages)
     assert "ghost-role" in all_text
     assert "agent" in all_text
 
@@ -135,7 +112,7 @@ def test_conversation_import_handles_tool_call_only_assistant(tmp_path):
     asyncio.run(conversation_import(ui, [str(filename)]))
 
     assert ui.agent.history == history
-    assert "Import failed" not in "\n".join(m.text for m in ui.chat_history_panel.messages)
+    assert "Import failed" not in "\n".join(m.base_text for m in ui.chat_history_panel.messages)
 
 
 def test_conversation_import_keeps_assistant_reply_in_one_message(tmp_path):
@@ -157,7 +134,7 @@ def test_conversation_import_keeps_assistant_reply_in_one_message(tmp_path):
     assistant = [m for m in ui.chat_history_panel.messages
                  if isinstance(m.type, AssistantMsg)]
     assert len(assistant) == 1
-    assert assistant[0].text == content
+    assert assistant[0].base_text == content
 
 
 def test_conversation_import_restores_stored_reasoning(tmp_path, monkeypatch):
@@ -183,8 +160,8 @@ def test_conversation_import_restores_stored_reasoning(tmp_path, monkeypatch):
                 if isinstance(m.type, ThinkingMsg)]
     answers = [m for m in ui.chat_history_panel.messages
                if type(m.type) is AssistantMsg]
-    assert len(thinking) == 1 and thinking[0].text == "deep thought"
-    assert len(answers) == 1 and answers[0].text == "answer"
+    assert len(thinking) == 1 and thinking[0].base_text == "deep thought"
+    assert len(answers) == 1 and answers[0].base_text == "answer"
 
 
 def test_conversation_import_rejects_malformed_envelope(tmp_path):
@@ -194,7 +171,7 @@ def test_conversation_import_rejects_malformed_envelope(tmp_path):
 
     asyncio.run(conversation_import(ui, [str(filename)]))
 
-    assert "missing 'role'" in ui.chat_history_panel.messages[-1].text
+    assert "missing 'role'" in ui.chat_history_panel.messages[-1].base_text
 
 
 def test_conversation_import_rejects_non_string_role(tmp_path):
@@ -204,7 +181,7 @@ def test_conversation_import_rejects_non_string_role(tmp_path):
 
     asyncio.run(conversation_import(ui, [str(filename)]))
 
-    assert "role must be a string" in ui.chat_history_panel.messages[-1].text
+    assert "role must be a string" in ui.chat_history_panel.messages[-1].base_text
 
 
 def test_conversation_import_rejects_invalid_json(tmp_path):
@@ -214,7 +191,7 @@ def test_conversation_import_rejects_invalid_json(tmp_path):
 
     asyncio.run(conversation_import(ui, [str(filename)]))
 
-    assert "Invalid JSON file" in ui.chat_history_panel.messages[-1].text
+    assert "Invalid JSON file" in ui.chat_history_panel.messages[-1].base_text
 
 
 def test_import_splits_answers_like_live_ones(tmp_path):
@@ -233,10 +210,10 @@ def test_import_splits_answers_like_live_ones(tmp_path):
 
 def test_import_replays_ask_calls_as_the_form_record():
     """2026-10-30: replayed ``ask`` calls are the live form's folded record
-    (adjacent calls in one, answers read back from their results), not raw
-    tool lines."""
+    (adjacent calls in one), not raw tool lines. 2026-11-30: drawn by the live
+    writer from the stored outcome and answer, never parsed from the text the
+    model got; an entry saved before them reads ``—`` (neutral)."""
     from moka_code.harness import ask
-    from moka_code.ui.chat_history_panel import ChatHistoryPanel
     from moka_code.ui.commands.conversation import _rebuild_ui_from_history
     from moka_code.ui.tui.colors import theme
     from moka_code.ui.tui.msg_types import QuestionMsg
@@ -246,21 +223,24 @@ def test_import_replays_ask_calls_as_the_form_record():
             {"question": question, "options": ["SQLite", "Postgres"]})}}
 
     ui = FakeUI()
-    ui.chat_history_panel = ChatHistoryPanel()
     _rebuild_ui_from_history(ui, [
         {"id": "u", "role": "user", "content": "q"},
         {"id": "a", "role": "assistant", "content": None,
-         "tool_calls": [call("q1", "Which database?"), call("q2", "Name?"), call("q3", "Why?")]},
-        {"role": "tool", "tool_call_id": "q1", "content": ask.PICKED + "SQLite"},
-        {"role": "tool", "tool_call_id": "q2", "content": ask.WROTE + "moka"},
-        {"role": "tool", "tool_call_id": "q3", "content": ask.DISMISSED},
+         "tool_calls": [call("q1", "Which database?"), call("q2", "Name?"),
+                        call("q3", "Why?"), call("q4", "Old?")]},
+        {"role": "tool", "tool_call_id": "q1", "content": ask.PICKED + "SQLite",
+         "outcome": "completed", "answer": {"choices": ["SQLite"], "text": ""}},
+        {"role": "tool", "tool_call_id": "q2", "content": ask.WROTE + "moka",
+         "outcome": "completed", "answer": {"choices": [], "text": "moka"}},
+        {"role": "tool", "tool_call_id": "q3", "content": ask.DISMISSED, "outcome": "cancelled"},
+        {"role": "tool", "tool_call_id": "q4", "content": ask.PICKED + "SQLite"},
     ])
 
     messages = ui.chat_history_panel.messages
     assert not any(m.is_tool_message() for m in messages)
     [record] = [m for m in messages if isinstance(m.type, QuestionMsg)]
     assert record.base_text.splitlines() == [
-        "Which database? → SQLite", "Name? → ✎ moka", "Why? → dismissed"]
+        "Which database? → SQLite", "Name? → ✎ moka", "Why? → dismissed", "Old? → —"]
     spans = record.component.highlighter("Which database? → SQLite")
     assert spans[0][2] is theme.PERMISSION and spans[-1][2] is theme.USER_TEXT
 
@@ -278,7 +258,7 @@ def test_import_rebuilds_system_notices(tmp_path):
         {"id": "a", "role": "assistant", "content": "a"},
     ])
 
-    texts = [m.text for m in ui.chat_history_panel.messages]
+    texts = [m.base_text for m in ui.chat_history_panel.messages]
     assert "[Role changed from agent to chat]" in texts
     assert "[Sandbox: bubblewrap]" in texts
 
@@ -328,7 +308,7 @@ def test_clear_stops_a_running_generation_first():
     asyncio.run(cmd_clear(ui, []))
 
     assert stopped == [True]
-    assert ui.chat_history_panel.messages[-1].text == "Conversation cleared."
+    assert ui.chat_history_panel.messages[-1].base_text == "Conversation cleared."
 
 
 def test_conversation_import_shows_inline_think_tags_verbatim(tmp_path):
@@ -348,4 +328,4 @@ def test_conversation_import_shows_inline_think_tags_verbatim(tmp_path):
     assert ui.agent.history == history
     assert not [m for m in ui.chat_history_panel.messages if isinstance(m.type, ThinkingMsg)]
     answers = [m for m in ui.chat_history_panel.messages if type(m.type) is AssistantMsg]
-    assert [m.text for m in answers] == [content]
+    assert [m.base_text for m in answers] == [content]

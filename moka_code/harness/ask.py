@@ -14,7 +14,7 @@ NAME = "ask"
 MAX_OPTIONS = 6
 MAX_LABEL = 12
 
-# What ``result`` tells the model (a replayed transcript reads them back).
+# What ``result`` tells the model (the transcript keeps the answer itself).
 DISMISSED = "The user dismissed the question without answering."
 UNANSWERED = "The user left this question unanswered."
 PICKED = "The user picked: "

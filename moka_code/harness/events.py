@@ -31,8 +31,11 @@ class Token:
 
 @dataclass
 class Reasoning:
-    """Model reasoning content (e.g. DeepSeek R1 chain-of-thought)."""
+    """Model reasoning content (e.g. DeepSeek R1 chain-of-thought).
+    ``seconds``: how long the model thought, when known (a replayed turn;
+    live, the transcript keeps its own clock)."""
     text: str
+    seconds: Optional[float] = None
 
 
 @dataclass
@@ -82,12 +85,16 @@ class ToolResult:
     """Final outcome of a tool call.
 
     ``outcome`` is one of ``"completed"``, ``"denied"``, ``"cancelled"`` (the
-    user killed it, ``Harness.cancel_tool``, or dismissed an ``ask``) or ``"error"``.
+    user killed it, ``Harness.cancel_tool``, or dismissed an ``ask``),
+    ``"stopped"`` (the turn was stopped first; replayed only), ``"error"`` or
+    ``"unknown"`` (a session saved before outcomes were stored; replayed only).
+    ``answer``: an ``ask`` call's answer, when the user gave one.
     """
     id: str
     name: str
     outcome: str
     output: str = ""
+    answer: Optional["Answer"] = None
 
 
 @dataclass

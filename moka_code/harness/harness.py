@@ -5,7 +5,7 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import AsyncGenerator, Any, Dict, List, Optional, Tuple
 
@@ -512,8 +512,26 @@ class Harness:
             **kwargs
         }
         self.history.append(msg)
-        
+
         return msg_id
+
+    def _answer_call(self, call_id: str, name: str, outcome: str, text: str,
+                     output: Optional[str] = None, **facts) -> events.ToolResult:
+        """Answer a tool call: ``text`` (what the model reads) goes in history
+        with the ``outcome`` and ``facts`` (``diff``, ``answer``) the transcript
+        is drawn from, live and on resume; outside ``_API_FIELDS``, never sent.
+        Returns the call's event, carrying ``output`` (what the transcript
+        shows) when given, else ``text``. A shown ``output`` other than ``text``
+        is kept too (bounded), except a completed call's: its full output is
+        shown live only, a resumed one shows ``text``."""
+        if output is not None and output != text and outcome != "completed":
+            facts["output"] = elide(output)
+        facts = {key: value for key, value in facts.items() if value}
+        self._add_message_to_history("tool", text, tool_call_id=call_id, outcome=outcome, **facts)
+        answer = facts.get("answer")
+        return events.ToolResult(id=call_id, name=name, outcome=outcome,
+                                 output=text if output is None else output,
+                                 answer=events.Answer(**answer) if answer else None)
 
     def running_tools(self) -> List[RunningTool]:
         """The tool calls executing now (at most one)."""
@@ -584,7 +602,7 @@ class Harness:
                 self._add_message_to_history(
                     role="tool",
                     content="[CANCELLED] The user stopped the turn before this tool call finished.",
-                    tool_call_id=tc["id"],
+                    tool_call_id=tc["id"], outcome="stopped",
                 )
         self._permission_gate.clear_pending()
         self.state = AgentState.IDLE
@@ -951,6 +969,7 @@ class Harness:
         self.debug_stream.log("REQUEST", messages)
 
         request_start_time = time.perf_counter()
+        thought_seconds: Optional[float] = None
         first_chunk_received = False
         ttft_ms = None
 
@@ -1025,6 +1044,10 @@ class Harness:
                 # No ``continue``: a chunk may also carry content or tool-call
                 # fragments (at the reasoning→answer transition), which would
                 # otherwise be dropped and corrupt the call's arguments.
+
+            # The thought ends where the answer or a tool call begins.
+            if thought_seconds is None and (chunk.text or chunk.tool_calls):
+                thought_seconds = time.perf_counter() - request_start_time
 
             # 2. Content, verbatim.
             content = chunk.text
@@ -1131,6 +1154,11 @@ class Harness:
         self._last_full_content = full_content
         self._last_full_reasoning = full_reasoning
         self._last_reasoning_native = self._current_reasoning_native
+        # From the request to the first answer or tool-call chunk, as the
+        # transcript's "thought for Xs" (kept with the reasoning for resume).
+        if thought_seconds is None:
+            thought_seconds = time.perf_counter() - request_start_time
+        self._last_thought_seconds = round(thought_seconds, 1)
         self._last_tool_calls = tool_calls_list
 
 
@@ -1150,9 +1178,9 @@ class Harness:
         # (providers do not accept images in ``tool`` messages).
         tool_images: List[Dict[str, Any]] = []
         tool_image_paths: List[str] = []
-        # ``(outcome, text)`` per ``ask`` call, filled for a whole run of
-        # adjacent asks when its first one comes up.
-        ask_results: Dict[str, Tuple[str, str]] = {}
+        # ``(outcome, text, answer)`` per ``ask`` call, filled for a whole run
+        # of adjacent asks when its first one comes up.
+        ask_results: Dict[str, Tuple[str, str, Optional[Dict[str, Any]]]] = {}
 
         for index, tc in enumerate(tool_calls_list):
             tool_name = tc["function"]["name"]
@@ -1185,41 +1213,30 @@ class Harness:
                     )
                 else:
                     error_msg = f"Invalid JSON arguments: {tool_args}"
-                yield events.ToolResult(
-                    id=tool_call_id,
-                    name=tool_name,
-                    outcome="error",
-                    output=error_msg,
-                )
-                self._add_message_to_history(
-                    role="tool",
-                    content=f"Error: {error_msg}",
-                    tool_call_id=tool_call_id
-                )
+                yield self._answer_call(tool_call_id, tool_name, "error", f"Error: {error_msg}",
+                                        output=error_msg)
                 continue
-            
+
             if tool_name == ask.NAME and ask.NAME in self.tools_map:
                 # Asking needs no approval; adjacent asks are one form, and
                 # each call is still answered here, in call order.
                 parsed = ask.parse(tool_call_id, args)
                 if isinstance(parsed, str):
-                    outcome, output = "error", f"Invalid ask: {parsed}"
-                else:
-                    if tool_call_id not in ask_results:
-                        questions = ask.group(tool_calls_list, index)
-                        yield events.Questions(items=questions)
-                        answers = await self._wait_for_answers()
-                        for question in questions:
-                            ask_results[question.id] = ask.result(
-                                (answers or {}).get(question.id), answers is None)
-                    outcome, output = ask_results.pop(tool_call_id)
-                yield events.ToolResult(id=tool_call_id, name=tool_name,
-                                        outcome=outcome, output=output)
-                self._add_message_to_history(
-                    role="tool",
-                    content=f"Error: {output}" if outcome == "error" else output,
-                    tool_call_id=tool_call_id,
-                )
+                    yield self._answer_call(tool_call_id, tool_name, "error",
+                                            f"Error: Invalid ask: {parsed}",
+                                            output=f"Invalid ask: {parsed}")
+                    continue
+                if tool_call_id not in ask_results:
+                    questions = ask.group(tool_calls_list, index)
+                    yield events.Questions(items=questions)
+                    answers = await self._wait_for_answers()
+                    for question in questions:
+                        answer = (answers or {}).get(question.id)
+                        ask_results[question.id] = (
+                            *ask.result(answer, answers is None),
+                            asdict(answer) if answer is not None else None)
+                outcome, output, answer = ask_results.pop(tool_call_id)
+                yield self._answer_call(tool_call_id, tool_name, outcome, output, answer=answer)
                 continue
 
             permission_decision = self._check_tool_permission(tool_name, args)
@@ -1265,21 +1282,11 @@ class Harness:
                 denial_reason = "User denied" if permission_decision == "ask" else "Auto-denied by security policy"
                 if reason:
                     denial_reason += f": {reason}"
-                yield events.ToolResult(
-                    id=tool_call_id,
-                    name=tool_name,
-                    outcome="denied",
-                    output=denial_reason,
-                )
-                # Add to history and continue to next tool
-                # Make the denial message more explicit to help LLM understand what to do
+                # Explicit, so the model knows what to do next.
                 result = f"[TOOL DENIED] The '{tool_name}' tool call was not executed. Reason: {denial_reason}. You should proceed with answering based on the information from other successful tool calls, or acknowledge the denial and ask if the user would like you to try a different approach."
                 logger.debug(f"Tool {tool_name} denied, sending explanation to LLM: {result[:100]}...")
-                self._add_message_to_history(
-                    role="tool",
-                    content=result,
-                    tool_call_id=tool_call_id
-                )
+                yield self._answer_call(tool_call_id, tool_name, "denied", result,
+                                        output=denial_reason, diff=diff)
                 continue
             
             # STEP 3: Execute tool
@@ -1344,16 +1351,12 @@ class Harness:
                         partial = str(task.result())
                     else:
                         partial = ""
-                    yield events.ToolResult(
-                        id=tool_call_id, name=tool_name, outcome="cancelled",
+                    yield self._answer_call(
+                        tool_call_id, tool_name, "cancelled",
+                        elide(f"[TOOL CANCELLED] The user stopped this command after "
+                              f"{seconds}. Output so far:\n{partial}".rstrip()),
                         output=f"cancelled by the user after {seconds}\n{partial}".rstrip(),
-                    )
-                    self._add_message_to_history(
-                        role="tool",
-                        content=elide(f"[TOOL CANCELLED] The user stopped this command after "
-                                      f"{seconds}. Output so far:\n{partial}".rstrip()),
-                        tool_call_id=tool_call_id,
-                    )
+                        diff=diff)
                     continue
                 result = task.result()
 
@@ -1369,35 +1372,15 @@ class Harness:
                 self.debug_stream.log("TOOL_RESULT", {"call_id": tool_call_id, "result": result})
 
                 # Bound what the model sees; the UI event keeps the full output.
-                history_result = elide(result)
+                yield self._answer_call(tool_call_id, tool_name, "completed", elide(result),
+                                        output=result, diff=diff)
 
-                yield events.ToolResult(
-                    id=tool_call_id,
-                    name=tool_name,
-                    outcome="completed",
-                    output=result,
-                )
-                self._add_message_to_history(
-                    role="tool",
-                    content=history_result,
-                    tool_call_id=tool_call_id
-                )
-                
             except Exception as e:
                 # STEP 4: Error
                 error_msg = str(e)
                 self.debug_stream.log("TOOL_ERROR", {"call_id": tool_call_id, "error": error_msg})
-                yield events.ToolResult(
-                    id=tool_call_id,
-                    name=tool_name,
-                    outcome="error",
-                    output=error_msg,
-                )
-                self._add_message_to_history(
-                    role="tool",
-                    content=f"Error: {error_msg}",
-                    tool_call_id=tool_call_id
-                )
+                yield self._answer_call(tool_call_id, tool_name, "error",
+                                        f"Error: {error_msg}", output=error_msg, diff=diff)
 
         if tool_images:
             for n, image in enumerate(tool_images, start=1):
@@ -1675,6 +1658,7 @@ class Harness:
                     msg["tool_calls"] = tool_calls_list
                 if full_reasoning:
                     msg["reasoning"] = full_reasoning
+                    msg["thought_seconds"] = self._last_thought_seconds
                 if self._last_reasoning_native:
                     msg["reasoning_native"] = self._last_reasoning_native
                 msg["origin"] = {"type": self.endpoint.type,

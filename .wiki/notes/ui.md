@@ -137,13 +137,33 @@ atomically) is shared by `/export`, `/import` and autosave
   active session is never deleted (a flash says so).
 - The title is `chatTUI.session_title` (read by `load_conversation`, cleared by
   `new_session`, kept by `/import`), written by `save_session` and `/export`.
+- **One renderer** (2026-11-30). A loaded conversation is drawn by the same
+  `generation_presenter.TranscriptWriter` that draws a live turn:
+  `conversation._rebuild_ui_from_history` adds user messages, system notices
+  and compaction lines itself and hands each assistant entry to
+  `generation_presenter.Replay`, which feeds the writer the events
+  `sessions.turn_events` rebuilds (`Start`, `Reasoning` with its `seconds`,
+  `Token`, then per call `ToolCall`, `PermissionRequest(auto=True, diff)`,
+  `ToolResult(outcome, output, answer)`). For that, history keeps what the
+  transcript needs beside what the model reads, outside `_API_FIELDS` (never
+  sent): a tool entry's `outcome` (`completed`, `denied`, `cancelled`,
+  `error`, `stopped` for a call a stop answered), `diff` (an `edit`'s),
+  `answer` (an `ask`'s `{choices, text}`) and `output` (the transcript's
+  short text when it differs from the model's, e.g. `User denied: …`; never a
+  completed call's full output, so `o` shows the elided copy after resume);
+  an assistant entry's `thought_seconds` (request → first answer or tool-call
+  chunk; written by `Harness._answer_call` and the stream). An entry saved
+  before these fields is drawn neutral (`unknown`: no outcome word, the TOOL
+  color; an `ask` reads `—`); the model's text is never parsed back.
 - `moka --resume` / `-r` queues `/session` at startup (`chatTUI(resume=True)`).
 - **A call waiting for approval survives quitting** (2026-11-03): on exit
   (`stop_generation(quitting=True)` sets `Harness.keep_pending`),
   `_abort_tool_calls` leaves that call and the turn's later ones without a
   result (a `/stop` still cancels them). `load_conversation` (`/session`,
   `/import`) sees them (`Harness.pending_tool_calls`) and calls
-  `chatTUI.resume_turn`: the restored tool lines become the live ones and a
+  `chatTUI.resume_turn`: the replay left their restored lines in
+  `active_tool_messages`, so the live writer takes them over (an `ask`
+  without a result is not replayed: its form opens again), and a
   generation with no input runs `Harness.resume`, which executes those calls
   (each asks again as its role says, in the permission form) and carries on
   the loop (`Harness._agent_loop`, shared with `chat`).
@@ -1346,13 +1366,14 @@ and before Esc-stops-the-turn:
   Esc again keeps answering. Dismissing answers each call as dismissed; a turn that ends while the form is open
   closes it as `stopped` (`close_form` from the presenter's `finally`).
 
-The action line shows `QuestionForm.hint()`. Once closed, a `QuestionMsg` in the
-transcript records one `question → answer` line per question: the question in
+The action line shows `QuestionForm.hint()`. The form only answers
+(`Harness.answer_questions`); the transcript record is drawn by
+`TranscriptWriter` from the calls' results, live and on resume alike: a
+`QuestionMsg` with one `question → answer` line per call of the run (the
+harness stores each call's `outcome` and `answer`; a question the turn ended
+on reads `stopped`, an entry saved before 2026-11-30 `—`): the question in
 `PERMISSION` (the form's color), `→` in `MUTED`, the answer in `USER_TEXT`
 (`MUTED` when dismissed or stopped). `question_form.record_line` gives a line
 and its spans by theme color name; `Message.set_line_spans` maps them onto the
 wrapped rows (`wrapped_spans`), so they survive wrapping and a theme switch.
-On `/import` / resume, `ask` calls replay as the same record (adjacent calls in
-one; `answer_from_result` reads the answer back from the stored result, using
-`harness.ask`'s `PICKED` / `WROTE` / `DISMISSED` texts; the `WROTE` text runs
-to the end, so an own answer of several lines stays whole), not as tool lines.
+`ask` calls never get a tool line.

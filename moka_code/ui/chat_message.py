@@ -880,6 +880,11 @@ class Message:
             self._phase_started_at = time.perf_counter()
         self.box.mark_changed()
 
+    def set_phase_seconds(self, seconds: float) -> None:
+        """A known duration (a replayed thought): the clock stops at it."""
+        self.phase_seconds = seconds
+        self._phase_started_at = None
+
     def complete_phase(self):
         """Stop the phase clock, freezing the elapsed duration for the summary."""
         if self._phase_started_at is not None:
@@ -928,9 +933,12 @@ class Message:
 
     def tool_state(self) -> str:
         """``drafting``/``asking``/``running`` or a terminal state; ``asking``
-        while the permission form (``question_form.open_permission``) waits."""
+        while the permission form (``question_form.open_permission``) waits;
+        ``unknown`` (neutral, no outcome word) for a call resumed from a
+        session saved before outcomes were stored."""
         status = self.tool_status or ""
-        if status in ("drafting", "asking", "completed", "error", "denied", "cancelled"):
+        if status in ("drafting", "asking", "completed", "error", "denied", "cancelled",
+                      "unknown"):
             return status
         return "running"
 

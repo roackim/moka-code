@@ -244,7 +244,7 @@ def test_export_embeds_images_and_import_restores_them(tmp_path, cache):
     image = {**images.store(png(4, 4), 5 * MB), "n": 1}
     history = [{"role": "user", "content": "[image #1]", "images": [image]}]
     ui = SimpleNamespace(agent=SimpleNamespace(history=history), chat_history_panel=_Panel(),
-                         switch_role=lambda role: role)
+                         switch_role=lambda role: role, active_tool_messages={})
     exported = tmp_path / "conv.json"
 
     asyncio.run(conversation_export(ui, [str(exported)]))
@@ -406,7 +406,7 @@ def test_read_line_shows_the_image():
 def test_import_skips_the_tool_image_message(tmp_path):
     from moka_code.ui.commands.conversation import _rebuild_ui_from_history
 
-    ui = SimpleNamespace(chat_history_panel=_Panel())
+    ui = SimpleNamespace(chat_history_panel=_Panel(), active_tool_messages={})
     _rebuild_ui_from_history(ui, [
         {"role": "user", "content": "look"},
         {"role": "user", "content": "[images returned by read: a.png]",

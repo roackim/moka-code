@@ -17,7 +17,7 @@ denies it, and the tool line itself is the record.
 
 from typing import Callable, Dict, List, Optional
 
-from moka_code.harness import ask, events
+from moka_code.harness import events
 from moka_code.ui.tui.colors import theme
 from moka_code.ui.tui.components.menu import SelectionMenu
 from moka_code.ui.tui.layout_utils import strip_ansi
@@ -39,16 +39,12 @@ def record_line(question: str, answer: str, answered: bool) -> tuple:
                   (q + 3, len(line), "USER_TEXT" if answered else "MUTED")]
 
 
-def answer_from_result(text: str) -> tuple:
-    """``(answer, answered)`` read back from a stored ``ask`` result
-    (``harness.ask.result``), as the live form would have folded it."""
-    if text.startswith(ask.DISMISSED):
-        return "dismissed", False
-    # The own text comes last and may span lines: it runs to the end.
-    head, wrote_mark, wrote = text.partition(ask.WROTE)
-    picked = [line[len(ask.PICKED):] for line in head.splitlines() if line.startswith(ask.PICKED)]
-    own = [f"✎ {wrote}"] if wrote_mark else []
-    return " · ".join(picked + own) or "— no answer", True
+def answer_summary(answer: Optional[events.Answer]) -> str:
+    """An answer in a few words: the options picked, then ``✎`` own text."""
+    parts = [", ".join(answer.choices)] if answer and answer.choices else []
+    if answer and answer.text:
+        parts.append(f"✎ {answer.text}")
+    return " · ".join(parts) or "— no answer"
 
 
 class QuestionForm:
@@ -93,20 +89,16 @@ class QuestionForm:
 
     def summary(self, index: int) -> str:
         """The answer of question ``index`` in a few words."""
+        return answer_summary(self._answer(index))
+
+    def _answer(self, index: int) -> events.Answer:
         options = self.items[index].options
-        parts = [", ".join(options[i] for i in self.picked[index])] if self.picked[index] else []
-        if self.texts[index]:
-            parts.append(f"✎ {self.texts[index]}")
-        return " · ".join(parts) or "— no answer"
+        return events.Answer(choices=[options[i] for i in self.picked[index]],
+                             text=self.texts[index])
 
     def answers(self) -> Dict[str, events.Answer]:
-        return {
-            question.id: events.Answer(
-                choices=[question.options[i] for i in self.picked[index]],
-                text=self.texts[index])
-            for index, question in enumerate(self.items)
-            if self.answered(index)
-        }
+        return {question.id: self._answer(index)
+                for index, question in enumerate(self.items) if self.answered(index)}
 
     # -- moves -------------------------------------------------------------
 
@@ -217,18 +209,6 @@ class QuestionForm:
         check = "  ✓" if option in self.picked[index] else ""
         return f"{option + 1}. {question.options[option]}{check}"
 
-    def folded(self, outcome: str) -> str:
-        """One line per question once the form is closed; ``outcome`` is
-        ``"sent"``, ``"dismissed"`` or ``"stopped"``."""
-        return "\n".join(line for line, _spans in self.folded_lines(outcome))
-
-    def folded_lines(self, outcome: str) -> list:
-        """``folded``'s lines with their spans (``record_line``)."""
-        return [record_line(question.question,
-                            self.summary(i) if outcome == "sent" else outcome,
-                            answered=outcome == "sent")
-                for i, question in enumerate(self.items)]
-
     def hint(self, typing: bool = False) -> str:
         """The action line while the form is open."""
         if self.confirming:
@@ -306,12 +286,11 @@ def open_permission(app, message) -> None:
 
 
 def close_form(app, outcome: str) -> None:
-    """Close the form and add its folded record to the transcript; ``"sent"``
-    answers the questions, ``"dismissed"`` answers them as dismissed,
-    ``"stopped"`` (the turn ended) answers nothing. A form with ``on_close``
-    (permission) hands it the outcome instead."""
-    from moka_code.ui.tui.msg_types import QuestionMsg
-
+    """Close the form; ``"sent"`` answers the questions, ``"dismissed"``
+    answers them as dismissed, ``"stopped"`` (the turn ended) answers nothing.
+    The transcript record is drawn from the answered calls (``TranscriptWriter``),
+    as on resume. A form with ``on_close`` (permission) hands it the outcome
+    instead."""
     form, menu = app.question_form, app.question_menu
     if form is None:
         return
@@ -323,11 +302,8 @@ def close_form(app, outcome: str) -> None:
     app.input_box.mark_changed()
     if form.on_close is not None:
         form.on_close(outcome)
-    else:
-        record = app.chat_history_panel.add_message(form.folded(outcome), msg_type=QuestionMsg())
-        record.set_line_spans(form.folded_lines(outcome))
-        if outcome != "stopped":
-            app.agent.answer_questions(form.answers() if outcome == "sent" else None)
+    elif outcome != "stopped":
+        app.agent.answer_questions(form.answers() if outcome == "sent" else None)
     app._update_action_strip()
 
 

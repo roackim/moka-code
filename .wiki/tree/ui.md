@@ -15,7 +15,7 @@ architecture overview.
 | `chat_message.py` | `Message` — wraps content with a `MsgType`, colors, padding, and action set |
 | `chat_action_handlers.py` | `ChatActionHandlers` mixin for `chatTUI` — copy/delete/edit message actions |
 | `message_selection.py` | `MessageSelection` — terminal-style selection over rendered cells (anchor/head in transcript rows), copy text, highlight |
-| `generation_presenter.py` | Maps harness generation events onto transcript messages |
+| `generation_presenter.py` | `TranscriptWriter`: harness events → transcript messages, live (`process_generation`) and on resume (`Replay`) |
 | `stream_revealer.py` | `StreamRevealer` — paces streamed-text reveal (no TUI imports; time injected) |
 | `status_presenter.py` | Renders agent/endpoint state into the status bar |
 | `clipboard.py` | `copy_to_clipboard` (native helpers, then OSC 52); `read_clipboard` for Ctrl+V (image bytes or text) |
