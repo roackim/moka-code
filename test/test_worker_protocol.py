@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import time
 
 from moka_code.worker import handle_request, serve
 
@@ -11,9 +12,40 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def _serve(lines, cwd):
-    stdin = io.StringIO("".join(lines))
+class _PacedStdin:
+    """Gives the next line (or EOF) only once every request sent so far has
+    its reply: the worker runs requests concurrently and kills what still
+    runs at EOF, so a plain StringIO would end them all at once."""
+
+    def __init__(self, lines, stdout, timeout=5.0):
+        self.lines = list(lines)
+        self.stdout = stdout
+        self.timeout = timeout
+        self.sent = []
+
+    def _answered(self):
+        frames = [json.loads(line) for line in self.stdout.getvalue().splitlines() if line.strip()]
+        return {f.get("id") for f in frames if "ok" in f}
+
+    def readline(self):
+        deadline = time.monotonic() + self.timeout
+        while not set(self.sent) <= self._answered() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        if not self.lines:
+            return ""
+        line = self.lines.pop(0)
+        try:
+            request = json.loads(line)
+            if isinstance(request, dict) and "tool" in request:
+                self.sent.append(request.get("id"))
+        except json.JSONDecodeError:
+            pass
+        return line
+
+
+def _serve(lines, cwd, stdin=None):
     stdout = io.StringIO()
+    stdin = stdin(stdout) if stdin else _PacedStdin(lines, stdout)
     _run(serve(stdin=stdin, stdout=stdout, cwd=cwd))
     return [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
 
@@ -140,3 +172,48 @@ def test_serve_stops_at_eof(tmp_path):
 
     finals = [f for f in frames if "ok" in f]
     assert len(finals) == 1
+
+
+class _ScriptedStdin(_PacedStdin):
+    """Each line waits only for the ids named with it; EOF for ``eof_after``."""
+
+    def __init__(self, steps, stdout, eof_after=(), timeout=5.0):
+        super().__init__([line for line, _ in steps], stdout, timeout)
+        self.waits = [set(ids) for _, ids in steps] + [set(eof_after)]
+
+    def readline(self):
+        wait = self.waits.pop(0)
+        deadline = time.monotonic() + self.timeout
+        while not wait <= self._answered() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        return self.lines.pop(0) if self.lines else ""
+
+
+def test_serve_runs_requests_concurrently_and_cancels_one(tmp_path):
+    """2026-12-02: a background bash runs while other requests are answered;
+    ``cancel`` kills just its command, whose reply carries the output so far."""
+    (tmp_path / "f.txt").write_text("body")
+    started = time.monotonic()
+
+    frames = _serve(None, tmp_path, stdin=lambda out: _ScriptedStdin([
+        (_frame({"id": 1, "tool": "bash", "args": {"command": "echo up; sleep 30"}}), ()),
+        (_frame({"id": 2, "tool": "read", "args": {"path": "f.txt"}}), ()),
+        (_frame({"op": "cancel", "id": 1}), (2,)),
+    ], out, eof_after=(1,)))
+
+    finals = {f["id"]: f for f in frames if "ok" in f}
+    assert finals[2]["result"] == "body"
+    assert finals[1]["ok"] and "up" in finals[1]["result"] and "[exit:-9]" in finals[1]["result"]
+    assert [f["id"] for f in frames if "ok" in f] == [2, 1]
+    assert time.monotonic() - started < 10
+
+
+def test_serve_kills_running_commands_at_eof(tmp_path):
+    started = time.monotonic()
+
+    frames = _serve(None, tmp_path, stdin=lambda out: _ScriptedStdin([
+        (_frame({"id": 1, "tool": "bash", "args": {"command": "sleep 30"}}), ()),
+    ], out))
+
+    assert time.monotonic() - started < 10
+    assert [f for f in frames if "ok" in f] == [{"id": 1, "ok": False, "error": "cancelled"}]

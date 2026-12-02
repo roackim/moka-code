@@ -11,7 +11,7 @@ from .base import ChatUIProtocol, pick, stop_before
 from moka_code import prompts
 from moka_code.harness.compaction import is_marker as _is_marker
 from moka_code.ui.generation_presenter import Replay
-from moka_code.ui.tui.msg_types import SysMsg, SysMsgError, SysMsgWarning
+from moka_code.ui.tui.msg_types import BackgroundMsg, SysMsg, SysMsgError, SysMsgWarning
 
 
 def json_file_completions() -> List[str]:
@@ -282,6 +282,12 @@ def _rebuild_ui_from_history(ui: ChatUIProtocol, history: List[Dict[str, Any]]):
 
         if role == "user" and message.get("source") == "tool":
             continue  # images returned by read: the read line already shows them
+        if role == "user" and message.get("source") == "background":
+            replay.boundary()
+            ui.chat_history_panel.add_message(
+                message.get("label") or "background command ended",
+                msg_type=BackgroundMsg(), harness_message_ids=ids)
+            continue
         if _is_marker(message):
             continue
         if role == "assistant":

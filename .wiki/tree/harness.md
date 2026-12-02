@@ -23,7 +23,14 @@ See [notes/architecture.md](../notes/architecture.md), [notes/tools-and-permissi
   applies the patch in memory (`worker.edit_patch` + `apply_patch`) and puts the
   unified diff on `PermissionRequest.diff` (UI only; "" when it would not apply).
   Runs the tool as a task and forwards its `on_output` chunks as `ToolOutput`
-  events as they arrive (bash streaming), then `ToolResult`
+  events as they arrive (bash streaming), then `ToolResult`. A `bash` with
+  `background: true` goes to `_start_background()` instead and answers at once
+- Background bash: `_start_background()`, `_background_ended()` (queues a note,
+  calls `on_background_done`), `_take_background_notes()` (history entries
+  `source: "background"` + `events.BackgroundDone`, at the top of each loop
+  step), `background_waiting()`, `kill_background()` (exit, `/clear`,
+  `load_history`); `resume()` also runs a turn for waiting notes. See
+  [notes/tools-and-permissions.md](../notes/tools-and-permissions.md)
 - `_build_transport(spec, workspace)` — builds a `SandboxTransport` for a
   `ContainerSpec` (lazy `moka_code.sandbox` import); empty/`none` → in-process
 - `set_sandbox(spec)` — swap the transport live (used by `/sandbox`): closes the

@@ -345,14 +345,15 @@ def _shell_rows(agent):
     labels = {}
     for tool in running_commands(agent):
         command = " ".join(str(tool.args.get("command", "")).split())
-        labels[f"{command[:60]}  ({tool.id[-6:]})"] = tool
-    return labels, {label: f"running {tool.elapsed:.0f}s" for label, tool in labels.items()}
+        labels[f"{command[:60]}  ({getattr(tool, 'job', '') or tool.id[-6:]})"] = tool
+    return labels, {label: ("background " if getattr(tool, "job", "") else "")
+                    + f"running {tool.elapsed:.0f}s" for label, tool in labels.items()}
 
 
 async def cmd_shells(ui: ChatUIProtocol, args: List[str]):
-    """``/shells``: the bash calls running now, with how long (ticking while
-    the picker is open); Enter selects one's line in the transcript, Ctrl+K
-    kills it (the turn goes on)."""
+    """``/shells``: the bash calls running now, background ones included,
+    with how long (ticking while the picker is open); Enter selects one's line
+    in the transcript, Ctrl+K kills it (the turn goes on)."""
     agent = getattr(ui, "agent", None)
     labels, descriptions = _shell_rows(agent)
     if not labels:
@@ -362,6 +363,11 @@ async def cmd_shells(ui: ChatUIProtocol, args: List[str]):
     def _jump(choice):
         tool = labels.get(choice)
         message = getattr(ui, "active_tool_messages", {}).get(tool.id) if tool else None
+        if message is None and tool is not None and getattr(tool, "job", ""):
+            # A background command's line was closed when it started.
+            message = next((m for m in reversed(ui.chat_history_panel.messages)
+                            if m.is_tool_message() and tool.id in (m.harness_message_ids or [])),
+                           None)
         if message is None or not ui.focus_message(message):
             ui.flash_hint("that command has finished")
 

@@ -87,6 +87,7 @@ rewritten this way.
 Some useful starting points:
 
 - `ui.show_banner`: show or hide the startup banner
+- `ui.turn_end_notify`: `"bell"` or `"osc9"` (a desktop notification) when a turn ends; `""` for nothing
 - `ui.status_bar`: customize the status bar template
 - `context.max_files` and `context.max_depth`: limit the `@` file picker
 - `context.max_image_mb`: maximum image size

@@ -201,12 +201,20 @@ class CompactionFailed:
 
 
 @dataclass
+class BackgroundDone:
+    """A background bash command ended; its note joined the turn as
+    ``message_id``. ``label`` is a one-line summary for the transcript."""
+    message_id: str
+    label: str
+
+
+@dataclass
 class Done:
     """The generation stream has finished."""
 
 
 Event = Union[
-    Start, Steered, Token, Reasoning, ToolCallDraft, ToolCall, PermissionRequest,
+    Start, Steered, BackgroundDone, Token, Reasoning, ToolCallDraft, ToolCall, PermissionRequest,
     Questions, ToolStarted, ToolOutput, ToolResult, Usage, Error, Notice,
     CompactionStarted, CompactionText, Compacted, CompactionFailed, Done
 ]

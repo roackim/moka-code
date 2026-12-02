@@ -530,8 +530,10 @@ async def bash(
     timeout: float = DEFAULT_TOOL_TIMEOUT,
     on_spawn: Optional[Callable[[object], None]] = None,
     on_output: Optional[Callable[[str, str], None]] = None,
+    background: bool = False,
 ) -> str:
-    """Execute a shell command asynchronously.
+    """Execute a shell command asynchronously (``background`` changes nothing
+    here: only who waits for it and who may kill it).
 
     Runs the command in its own process group so the whole tree can be killed
     on timeout or cancellation.  ``on_spawn`` (if given) is called with the
@@ -620,8 +622,11 @@ async def bash(
 #     {"id": 7, "ok": true, "result": "..."}
 #     {"id": 7, "ok": false, "error": "timeout after 120s"}
 #
-# A bare ``{"op": "shutdown"}`` stops the loop.  Execution is serialized (one
-# request at a time) for v1.
+# A bare ``{"op": "shutdown"}`` stops the loop. Requests run concurrently (a
+# background bash runs while the turn goes on), so frames of several ids may
+# interleave. ``{"op": "cancel", "id": 7}`` kills request 7's command (its
+# reply still comes, with the output so far) or, for another tool, abandons it
+# (an error reply). At EOF or shutdown every running command is killed.
 # ---------------------------------------------------------------------------
 
 _TOOL_TABLE: dict[str, Callable] = {
@@ -637,27 +642,29 @@ async def _dispatch(
     args: dict,
     cwd: Path | str,
     on_output: Optional[Callable[[str, str], None]] = None,
+    on_spawn: Optional[Callable[[object], None]] = None,
 ):
     func = _TOOL_TABLE.get(name)
     if func is None:
         raise ToolError(f"Unknown tool: {name}")
-    if on_output is not None and name == "bash":
-        args = {**args, "on_output": on_output}
-    result = func(cwd=cwd, **args)
-    if inspect.isawaitable(result):
-        result = await result
-    return result
+    if name == "bash":
+        args = {**args, "on_output": on_output, "on_spawn": on_spawn}
+        return await func(cwd=cwd, **args)
+    # File work in a thread: a big read must not hold up a running command's output.
+    return await asyncio.to_thread(func, cwd=cwd, **args)
 
 
 async def handle_request(
     request: dict,
     cwd: Path | str,
     on_output: Optional[Callable[[str, str], None]] = None,
+    on_spawn: Optional[Callable[[object], None]] = None,
 ) -> dict:
     """Execute one protocol request and return its response frame.
 
     ``on_output(stream, chunk)`` (if given) receives interim bash output; it is
-    usually wired to emit ``{"stream": ...}`` frames on the wire.
+    usually wired to emit ``{"stream": ...}`` frames on the wire. ``on_spawn``
+    receives a bash command's process (``None`` when it ends).
     """
     if not isinstance(request, dict):
         return {"id": None, "ok": False, "error": "request must be a JSON object"}
@@ -669,7 +676,7 @@ async def handle_request(
         return {"id": req_id, "ok": False, "error": "args must be a JSON object"}
 
     try:
-        result = await _dispatch(tool, args, cwd, on_output=on_output)
+        result = await _dispatch(tool, args, cwd, on_output=on_output, on_spawn=on_spawn)
         return {"id": req_id, "ok": True, "result": result}
     except ToolError as e:
         return {"id": req_id, "ok": False, "error": str(e)}
@@ -697,31 +704,67 @@ async def serve(
     root = Path(cwd) if cwd is not None else Path.cwd()
 
     loop = asyncio.get_event_loop()
-    while True:
-        line = await loop.run_in_executor(None, stdin.readline)
-        if not line:
-            break
+    # Running requests by id: their task, and their bash process once spawned.
+    tasks: dict = {}
+    procs: dict = {}
 
-        line = line.rstrip("\r\n")
-        if not line.strip():
-            continue
+    async def _run(request: dict, request_id) -> None:
+        def emit(stream: str, chunk: str) -> None:
+            _write_frame(stdout, {"id": request_id, "stream": stream, "data": chunk})
+
+        def spawned(proc) -> None:
+            if proc is None:
+                procs.pop(request_id, None)
+            else:
+                procs[request_id] = proc
 
         try:
-            request = json.loads(line)
-        except json.JSONDecodeError as e:
-            _write_frame(stdout, {"id": None, "ok": False, "error": f"invalid JSON: {e}"})
-            continue
+            frame = await handle_request(request, root, on_output=emit, on_spawn=spawned)
+        except asyncio.CancelledError:
+            frame = {"id": request_id, "ok": False, "error": "cancelled"}
+        finally:
+            tasks.pop(request_id, None)
+        _write_frame(stdout, frame)
 
-        if isinstance(request, dict) and request.get("op") == "shutdown":
-            _write_frame(stdout, {"id": request.get("id"), "ok": True, "result": ""})
-            break
+    def _cancel(request_id) -> None:
+        proc = procs.get(request_id)
+        if proc is not None:
+            kill_process_group(proc)        # its reply comes with the output so far
+        elif request_id in tasks:
+            tasks[request_id].cancel()
 
-        request_id = request.get("id") if isinstance(request, dict) else None
+    try:
+        while True:
+            line = await loop.run_in_executor(None, stdin.readline)
+            if not line:
+                break
 
-        def emit(stream: str, chunk: str, _id=request_id) -> None:
-            _write_frame(stdout, {"id": _id, "stream": stream, "data": chunk})
+            line = line.rstrip("\r\n")
+            if not line.strip():
+                continue
 
-        _write_frame(stdout, await handle_request(request, root, on_output=emit))
+            try:
+                request = json.loads(line)
+            except json.JSONDecodeError as e:
+                _write_frame(stdout, {"id": None, "ok": False, "error": f"invalid JSON: {e}"})
+                continue
+
+            op = request.get("op") if isinstance(request, dict) else None
+            if op == "shutdown":
+                _write_frame(stdout, {"id": request.get("id"), "ok": True, "result": ""})
+                break
+            if op == "cancel":
+                _cancel(request.get("id"))
+                continue
+
+            request_id = request.get("id") if isinstance(request, dict) else None
+            tasks[request_id] = asyncio.create_task(_run(request, request_id))
+    finally:
+        # Nothing outlives the worker: a cancelled bash kills its process group.
+        running = list(tasks.values())
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
 
 
 def main() -> None:

@@ -280,6 +280,7 @@ DEFAULT_UI_TOML = f"""\
 # indent_thoughts_and_calls = 0         # cells thoughts, tool lines and their output are indented
 # tree_thoughts_and_calls = true        # draw them as a tree (┌─ ├─ └─) instead of bullets
 # show_banner = true                    # moka art in an empty transcript
+# turn_end_notify = ""                  # when a turn ends: "" (nothing), "bell", "osc9" (desktop notification)
 
 {_rule("Permission form")}
 
@@ -492,6 +493,7 @@ _UI_SPEC: Dict[str, tuple[str, str, Any]] = {
     "indent_thoughts_and_calls": ("ui_indent_thoughts_and_calls", "int", 0),
     "tree_thoughts_and_calls": ("ui_tree_thoughts_and_calls", "bool", True),
     "show_banner": ("ui_show_banner", "bool", True),
+    "turn_end_notify": ("ui_turn_end_notify", "one_of:|bell|osc9", ""),
     # Permission form
     "permission_default": ("ui_permission_default", "one_of:allow|deny", "deny"),
     "permission_typing": ("ui_permission_typing", "one_of:allow|deny|none", "none"),
@@ -1114,6 +1116,11 @@ def _coerce(kind: str, value: Any) -> tuple[Any, Optional[str]]:
         if depth:
             return None, "has unbalanced [ ]"
         return value, None
+    if kind.startswith("one_of:"):
+        choices = kind[len("one_of:"):].split("|")
+        if isinstance(value, str) and value in choices:
+            return value, None
+        return None, "must be one of " + ", ".join(f'"{c}"' for c in choices)
     if kind == "lines":
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             return value, None

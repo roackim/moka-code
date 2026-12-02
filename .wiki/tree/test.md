@@ -41,7 +41,8 @@ All tests use pytest. Run with the pixi env:
 | `test_wire_requests.py` | providers (`endpoint*.py`) | Wire-level golden tests: request bodies, headers and what each provider learns, through `wire_fake.py`'s recording fake server (samples copied from the real APIs, source and date noted). The only place provider behaviour is tested, through the contract (`notes/providers.md` §8) |
 | `test_model_selection.py` | `ui/commands/models.py` | Model picker/selection |
 | `test_worker.py` | `worker.py` | Four tool bodies: read/write/edit/bash, timeout, truncation |
-| `test_worker_protocol.py` | `worker.py` | JSONL framing, dispatch, errors, CRLF, shutdown |
+| `test_worker_protocol.py` | `worker.py` | JSONL framing, dispatch, errors, CRLF, shutdown, concurrent requests, `cancel` op, kill at EOF |
+| `test_background_bash.py` | `harness.py`, `ui/app.py` | `bash` with `background: true`: note when idle / mid-turn, kill, timeout, exit; UI resume turn and restored line |
 | `test_transport.py` | `tools.py` | `InProcessTransport` seam, toolset factory |
 | `test_sandbox.py` | `sandbox.py` | argv (network/run_args), JSONL client, timeout/respawn, transport |
 | `test_projects.py` | `projects.py` | project file template/parse/validation, active persistence |

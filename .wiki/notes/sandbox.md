@@ -40,8 +40,12 @@ Protocol: one request per line on **stdin**, one response per line on **stdout**
 `{"id", "tool", "args"}`; `bash` may emit interim
 `{"id", "stream": "stdout"|"stderr", "data": …}` frames before
 `{"id", "ok": true, "result"}` or `{"id", "ok": false, "error"}`. A bare
-`{"op": "shutdown"}` stops the loop. Execution is serialized (one request at a
-time).
+`{"op": "shutdown"}` stops the loop. Requests run concurrently (one task each;
+file verbs in a thread), so frames of several ids interleave — a background
+`bash` runs while the turn goes on. `{"op": "cancel", "id"}` kills that
+request's command (its reply still comes, with the output so far and
+`[exit:-9]`) or, before it spawned / for another verb, abandons it
+(`error: "cancelled"`). At EOF or shutdown every running command is killed.
 
 ## Host-side layers
 
@@ -53,9 +57,16 @@ time).
 - `moka_code/sandbox.py` owns the launcher and client:
   - `ContainerSpec` (runtime/image/network/run_args/dockerfile/instructions) and
     `build_argv()`;
-  - `SandboxProcess` — the process + JSONL client: lazy start, id-correlated
-    request/response, interim `stream` frames to `on_output`, a request limit
-    (see below), respawn after a crash, graceful `stop()`, sync `kill()`;
+  - `SandboxProcess` — the process + JSONL client: lazy start (one spawn under
+    a lock when requests come together), one reader task (`_read_frames`)
+    routing frames by id to the waiting requests (`_pending`: future,
+    `on_output`, background flag) and failing them all when the worker ends,
+    interim `stream` frames to `on_output`, a request limit (see below; on
+    timeout the request is cancelled, and the worker stopped only if nothing
+    else runs there), a cancelled request sends `cancel`,
+    `cancel_foreground()` (what `SandboxTransport.cancel_active("bash")` does:
+    background requests go on), respawn after a crash, graceful `stop()`,
+    sync `kill()`;
   - `SandboxTransport` — the `ToolTransport` adapter (`is_sandbox = True`);
     tool-level failures return as result strings (parity with in-process),
     transport failures propagate;

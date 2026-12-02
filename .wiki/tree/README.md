@@ -34,11 +34,12 @@ own process group and accepts an `on_spawn` hook so the caller can cancel it.
 
 **JSONL protocol** — when run as a script, `serve()` reads one request per line
 on stdin and writes one response per line on stdout (stdout is protocol-only;
-logs go to stderr), serialized one at a time. Requests are
+logs go to stderr); requests run concurrently (one task each). Requests are
 `{"id", "tool", "args"}`; bash also emits interim
 `{"id", "stream": "stdout"|"stderr", "data": …}` frames; responses are
 `{"id", "ok", "result"}` or `{"id", "ok": false, "error"}`.
-`{"op": "shutdown"}` stops the loop.
+`{"op": "cancel", "id"}` kills one request's command; `{"op": "shutdown"}`
+stops the loop, and EOF or shutdown kills what still runs.
   `handle_request()` is the pure request→response step; `main()` calls
   `asyncio.run(serve())`. See [notes/tools-and-permissions.md](../notes/tools-and-permissions.md).
 

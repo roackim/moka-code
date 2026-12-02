@@ -24,6 +24,13 @@ Before using moka on an important repository, either:
 | `bash` | Run a shell command in the workspace |
 | `ask` | Ask you a question and wait for an answer |
 
+`bash` can run a command in the background (`background: true`): the model gets
+an id at once and carries on, and the command's output comes back in a later
+message when it ends; if moka is idle then, a turn starts for it. The role's
+`tool_timeout` still applies. `/shells` lists background commands with the
+others (`^K` kills one), and they are killed when moka exits or the
+conversation is cleared.
+
 `read`, `write`, `edit`, and `bash` follow the role's permission setting. The
 `ask` tool is a special case: `ask` and `yes` both enable it, and it never asks
 for approval because asking you is its purpose.

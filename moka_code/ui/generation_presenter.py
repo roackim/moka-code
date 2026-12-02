@@ -23,6 +23,7 @@ from moka_code.ui import question_form
 from moka_code.ui.chat_message import Message, thought_worth_showing
 from moka_code.ui.tui.msg_types import (
     AssistantMsg,
+    BackgroundMsg,
     QuestionMsg,
     SysMsg,
     SysMsgError,
@@ -70,6 +71,7 @@ class TranscriptWriter:
         self.asked: dict = {}
         self._handlers = {
             events.Steered: self.on_steered,
+            events.BackgroundDone: self.on_background_done,
             events.Start: self.on_start,
             events.Reasoning: self.on_reasoning,
             events.Token: self.on_token,
@@ -161,6 +163,14 @@ class TranscriptWriter:
 
     def on_steered(self, event: events.Steered) -> None:
         self.app.on_steered(event.key, event.message_id)
+
+    def on_background_done(self, event: events.BackgroundDone) -> None:
+        note = self.chat.add_message(event.label, msg_type=BackgroundMsg(),
+                                     harness_message_ids=[event.message_id])
+        if self.status_is_processing and self.current_msg in self.chat.messages:
+            # Above the wait line, which becomes the request it starts.
+            self.chat.move_message(note, self.chat.messages.index(self.current_msg))
+        self.app.refresh_status_bar()            # {shells}
 
     def on_start(self, event: events.Start) -> None:
         self.current_harness_ids = [event.message_id]

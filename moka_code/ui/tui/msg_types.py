@@ -120,6 +120,19 @@ class CompactionMsg(MsgType):
     gutter = "─"
 
 
+class BackgroundMsg(MsgType):
+    """The line where an ended background command's note joined the
+    conversation: what the reply below it answers. Not a ``SysMsg``: it
+    belongs in the transcript, not the activity overlay."""
+    name = "background"
+    title = "background"
+    frame_color = "MUTED"
+    content_color = "MUTED"
+    actions = [MsgAction.COPY]
+    gutter = "▌"
+    gutter_color = "MUTED"
+
+
 class EditRuleMsg(MsgType):
     """The red rule above a sent message being edited: sending discards it and
     everything below. Shown only while editing; never in the history."""

@@ -118,6 +118,8 @@ class chatTUI(ChatActionHandlers):
 
     def __init__(self, agent, resume: bool = False, migration_notice: str | None = None):
         self.agent = agent
+        if hasattr(agent, "on_background_done"):
+            agent.on_background_done = self.on_background_done
         # One-time note on the banner (the pre-rename config folder was moved).
         self._migration_notice = migration_notice
         # ``moka --resume``: open the /session picker once the UI is up.
@@ -483,6 +485,34 @@ class chatTUI(ChatActionHandlers):
         """
         await process_generation(self, user_input, user_msg, attached)
 
+    def _background_waiting(self) -> bool:
+        waiting = getattr(self.agent, "background_waiting", None)
+        return bool(callable(waiting) and waiting())
+
+    def on_background_done(self) -> None:
+        """A background command ended (``Harness.on_background_done``). Idle,
+        a turn starts to take its note (the input's draft is left alone);
+        otherwise the running turn takes it between two requests, or the
+        worker starts one after it."""
+        self.refresh_status_bar()                       # {shells}
+        if not self.is_generating() and self.message_queue.empty():
+            self._ensure_worker()
+            self.message_queue.put_nowait((None, None, []))
+
+    def _kill_background(self) -> None:
+        kill = getattr(self.agent, "kill_background", None)
+        if callable(kill):
+            kill()
+
+    def notify_turn_end(self) -> None:
+        """Ring the terminal (``ui.turn_end_notify``): a turn ended on its own
+        and nothing queued follows it. A stopped turn rings nothing."""
+        kind = getattr(settings.config, "ui_turn_end_notify", "")
+        sequence = {"bell": "\a", "osc9": "\x1b]9;moka: turn done\x07"}.get(kind)
+        if sequence:
+            sys.stdout.write(sequence)
+            sys.stdout.flush()
+
     async def agent_worker(self):
         """Process queued requests for the conversation."""
         import logging
@@ -518,6 +548,11 @@ class chatTUI(ChatActionHandlers):
                 )
                 try:
                     await self.current_generation_task
+                    if self.message_queue.empty() and self._background_waiting():
+                        # A background command ended as the turn finished.
+                        self.message_queue.put_nowait((None, None, []))
+                    if self.message_queue.empty():
+                        self.notify_turn_end()
                 except asyncio.CancelledError:
                     # /stop cancels the generation, which surfaces here too;
                     # keep serving the queue. Anything else (shutdown) cancels
@@ -1390,6 +1425,7 @@ class chatTUI(ChatActionHandlers):
             """Cancel an in-flight generation once Ctrl+C requests shutdown."""
             await self.shutdown_event.wait()
             self.stop_generation(quitting=True)
+            self._kill_background()
 
         # Run all tasks
         try:
@@ -1423,6 +1459,7 @@ class chatTUI(ChatActionHandlers):
             # Re-raise to display traceback
             raise
         finally:
+            self._kill_background()
             # Normal exit cleanup (clear screen OK)
             if self.compositor and self.compositor.terminal:
                 self.compositor.terminal.cleanup(clear_screen=True)

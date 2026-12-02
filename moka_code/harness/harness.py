@@ -3,6 +3,7 @@ import base64
 import inspect
 import json
 import logging
+import re
 import time
 import uuid
 from dataclasses import asdict, dataclass
@@ -51,17 +52,30 @@ _TOOL_DRAFT_INTERVAL = 0.1
 
 @dataclass
 class RunningTool:
-    """The tool call executing now (tools run one at a time)."""
+    """A tool call executing now: the turn's one (tools run one at a time),
+    or a background bash command (``job`` is its id, ``bg1``…)."""
     id: str
     name: str
     args: Dict[str, Any]
     started: float              # ``time.monotonic()``
     task: Any = None
     cancelled: bool = False
+    job: str = ""
 
     @property
     def elapsed(self) -> float:
         return time.monotonic() - self.started
+
+
+def _format_pieces(pieces: List[tuple]) -> str:
+    """Output pieces ``(stream, data)`` as a bash result shows them, without
+    the exit line (the command has none yet, or was killed)."""
+    parts = []
+    for stream in ("stdout", "stderr"):
+        text = "".join(data for name, data in pieces if name == stream).rstrip()
+        if text:
+            parts.append(f"[{stream}]\n{text}")
+    return "\n".join(parts)
 
 
 def _drain_output(first: tuple, queue: asyncio.Queue) -> List[tuple]:
@@ -140,6 +154,14 @@ class Harness:
         self._answers: Optional[asyncio.Future] = None
         # User messages steered into the running turn (``steer``).
         self._steers: List[tuple] = []
+        # Background bash commands by tool call id, how many were started (for
+        # their ids), and the notes of ended ones not yet in history
+        # ``(label, text)``. ``on_background_done`` (set by the UI) is called
+        # when a note is waiting, so an idle conversation can start a turn.
+        self._background: Dict[str, RunningTool] = {}
+        self._background_count = 0
+        self._background_notes: List[Tuple[str, str]] = []
+        self.on_background_done = None
         # USD spent on this conversation, when the provider reports costs
         # (None until one does, so local servers show nothing).
         self.conversation_cost: Optional[float] = None
@@ -540,13 +562,22 @@ class Harness:
                                  rule=facts.get("rule", ""), message=message or "")
 
     def running_tools(self) -> List[RunningTool]:
-        """The tool calls executing now (at most one)."""
+        """The tool calls executing now: the turn's (at most one), then the
+        background commands."""
         running = getattr(self, "_running_tool", None)
-        return [running] if running is not None and not running.cancelled else []
+        tools = [running] if running is not None and not running.cancelled else []
+        return tools + [job for job in getattr(self, "_background", {}).values()
+                        if not job.cancelled]
 
     def cancel_tool(self, tool_call_id: str) -> bool:
         """Kill one running tool call without stopping the turn: the model gets
-        a cancelled result and carries on. False when it is not running."""
+        a cancelled result and carries on (a background command: its note says
+        so). False when it is not running."""
+        job = getattr(self, "_background", {}).get(tool_call_id)
+        if job is not None and not job.cancelled:
+            job.cancelled = True
+            job.task.cancel()
+            return True
         running = getattr(self, "_running_tool", None)
         if running is None or running.id != tool_call_id or running.cancelled:
             return False
@@ -556,6 +587,73 @@ class Harness:
         except Exception:  # pragma: no cover - best effort
             logger.warning("Could not stop tool %s", running.name, exc_info=True)
         return True
+
+    def _start_background(self, tool_call_id: str, args: Dict[str, Any]) -> str:
+        """Start a ``bash`` call with ``background: true`` and return its result
+        at once; its output is kept until it ends, then a note joins the
+        conversation (``_background_ended``)."""
+        self._background_count += 1
+        job_id = f"bg{self._background_count}"
+        pieces: List[tuple] = []
+        timeout = self.role.tool_timeout
+        task = asyncio.ensure_future(self.tools_map["bash"].execute(
+            on_output=lambda stream, data: pieces.append((stream, data)),
+            **{**args, "timeout": timeout}))
+        job = RunningTool(tool_call_id, "bash", args, time.monotonic(), task, job=job_id)
+        self._background[tool_call_id] = job
+        task.add_done_callback(lambda _task: self._background_ended(job, pieces))
+        limit = f", or when it is killed after {timeout:g}s (the tool time limit)" if timeout > 0 else ""
+        return (f"Started in the background as {job_id}. Its output comes in a later "
+                f"message when it ends{limit}.")
+
+    def _background_ended(self, job: RunningTool, pieces: List[tuple]) -> None:
+        """Queue the note of an ended background command for the next request."""
+        if self._background.pop(job.id, None) is None:
+            return                                  # killed on exit: no one to tell
+        task = job.task
+        seconds = f"{job.elapsed:.0f}s"
+        output = _format_pieces(pieces)
+        if job.cancelled or task.cancelled():
+            how = f"was killed by the user after {seconds}"
+        elif task.exception() is not None:
+            how = f"failed after {seconds}: {self._error_text(task.exception())}"
+        else:
+            result = str(task.result())
+            code = re.search(r"\[exit:(-?\d+)\]\s*$", result)
+            if code:
+                how, output = f"exited with code {code.group(1)} after {seconds}", result
+            else:                                   # a timeout or a tool error
+                how = f"ended after {seconds}: {result}"
+        command = " ".join(str(job.args.get("command", "")).split())
+        label = f"{job.job} {how} · {command[:60]}"
+        text = (f"<system-reminder>\nBackground command {job.job} ({command}) {how}.\n"
+                f"{output or '(no output)'}\n</system-reminder>")
+        self._background_notes.append((label, elide(text)))
+        if self.on_background_done is not None:
+            self.on_background_done()
+
+    def background_waiting(self) -> bool:
+        """A background command's note waits for a turn to take it."""
+        return bool(self._background_notes)
+
+    def kill_background(self) -> None:
+        """Kill every background command (moka exits, the conversation is
+        replaced); no notes follow, and waiting ones are dropped."""
+        self._background_notes = []
+        jobs, self._background = list(getattr(self, "_background", {}).values()), {}
+        for job in jobs:
+            job.cancelled = True
+            job.task.cancel()
+
+    def _take_background_notes(self) -> List[events.Event]:
+        """Ended background commands' notes join history (between two requests)."""
+        taken = []
+        while self._background_notes:
+            label, text = self._background_notes.pop(0)
+            message_id = self._add_message_to_history(
+                "user", text, source="background", label=label)
+            taken.append(events.BackgroundDone(message_id=message_id, label=label))
+        return taken
 
     def answer_questions(self, answers: Optional[Dict[str, events.Answer]]) -> bool:
         """Answer the questions of the pending ``events.Questions``: an
@@ -628,10 +726,12 @@ class Harness:
             self.conversation_cost = (getattr(self, "conversation_cost", None) or 0.0) + cost
 
     def load_history(self, history: List[Dict[str, Any]]) -> None:
-        """Replace the conversation (``/import``); its cost starts over."""
+        """Replace the conversation (``/import``); its cost starts over, and
+        the old one's background commands end (no note would make sense here)."""
         self.history = history
         self._last_usage = None
         self.conversation_cost = None
+        self.kill_background()
 
     def truncate_history(self, message_id: str) -> bool:
         """Drop the entry with this id and everything after it (editing a user
@@ -670,9 +770,11 @@ class Harness:
         images.set_private(on)
 
     def clear_history(self):
-        """Clear the conversation history for the agent."""
+        """Clear the conversation history for the agent (and end its
+        background commands)."""
         self.history = []
         self.conversation_cost = None
+        self.kill_background()
         # Drop the provider-reported usage so the status bar no longer shows
         # the previous conversation's accumulated context after /clear.
         self._last_usage = None
@@ -1271,8 +1373,17 @@ class Harness:
                                         rule="" if asked else rule, message=message)
                 continue
             
+            if (tool_name == "bash" and args.get("background") is True
+                    and "bash" in self.tools_map):
+                result = self._start_background(tool_call_id, args)
+                yield events.ToolResult(id=tool_call_id, name=tool_name,
+                                        outcome="completed", output=result)
+                self._add_message_to_history(role="tool", content=result,
+                                             tool_call_id=tool_call_id)
+                continue
+
             # STEP 3: Execute tool
-            
+
             try:
                 # Execute the tool
                 func = self.tools_map.get(tool_name)
@@ -1481,18 +1592,21 @@ class Harness:
 
     async def resume(self) -> AsyncGenerator[events.Event, None]:
         """Carry on a resumed turn: run its unanswered calls (each asks for
-        approval again, as its role says), then the loop as after any tools."""
+        approval again, as its role says), then the loop as after any tools.
+        Also the turn an ended background command starts in an idle
+        conversation: its note joins at the top of the loop."""
         await self.ensure_mcp()
         calls = self.pending_tool_calls()
-        if not calls:
+        if not calls and not self._background_notes:
             yield events.Done()
             return
-        try:
-            async for event in self._execute_tool_calls(calls):
-                yield event
-        except (asyncio.CancelledError, GeneratorExit):
-            self._abort_tool_calls(calls)
-            raise
+        if calls:
+            try:
+                async for event in self._execute_tool_calls(calls):
+                    yield event
+            except (asyncio.CancelledError, GeneratorExit):
+                self._abort_tool_calls(calls)
+                raise
         async for event in self._agent_loop():
             yield event
 
@@ -1575,6 +1689,9 @@ class Harness:
                     extra["prompt"] = prompt
                 message_id = self._add_message_to_history("user", text, **extra)
                 yield events.Steered(key=key, message_id=message_id)
+            # So do the notes of background commands that ended meanwhile.
+            for note in self._take_background_notes():
+                yield note
             # A running turn that has filled the window pauses here, between two
             # requests, to compact; it then carries on from the summary.
             async for notice in self._auto_compact(settings.config.context_compact_stop_at, running=True):
@@ -1653,6 +1770,8 @@ class Harness:
 
                 # If no tools, we're done
                 if not tool_calls_list:
+                    if self._background_notes:
+                        continue        # a background command ended meanwhile
                     logger.debug("No tool calls - generation complete")
                     break
                     

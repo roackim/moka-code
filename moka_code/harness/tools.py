@@ -85,11 +85,13 @@ class ShellTool:
         """Execute shell command in workspace (blocking)."""
         return _worker_bash_sync(command, cwd=self.workspace, timeout=timeout)
 
-    async def run_async(self, command: str, timeout: float = DEFAULT_TOOL_TIMEOUT, on_output=None) -> str:
+    async def run_async(self, command: str, timeout: float = DEFAULT_TOOL_TIMEOUT, on_output=None,
+                        background: bool = False) -> str:
         """Cancellable async version of :meth:`run`.
 
         Delegates to :func:`moka_code.worker.bash` and records the spawned
         process on ``self._active_proc`` so a "stop" request can terminate it.
+        A ``background`` command is not recorded: cancelling its task kills it.
         ``on_output(stream, chunk)`` forwards interim output.
         """
         def _on_spawn(proc):
@@ -99,7 +101,7 @@ class ShellTool:
             command,
             cwd=self.workspace,
             timeout=timeout,
-            on_spawn=_on_spawn,
+            on_spawn=None if background else _on_spawn,
             on_output=on_output,
         )
 
@@ -166,9 +168,11 @@ class MinimalToolset:
         """Execute shell command"""
         return self.shell_tool.run(command, timeout)
 
-    async def run_async(self, command: str, timeout: float = DEFAULT_TOOL_TIMEOUT, on_output=None) -> str:
+    async def run_async(self, command: str, timeout: float = DEFAULT_TOOL_TIMEOUT, on_output=None,
+                        background: bool = False) -> str:
         """Execute shell command asynchronously (cancellable)."""
-        return await self.shell_tool.run_async(command, timeout, on_output=on_output)
+        return await self.shell_tool.run_async(command, timeout, on_output=on_output,
+                                               background=background)
 
     def cancel_active_run(self) -> bool:
         """Terminate the currently-running shell command, if any."""
@@ -437,11 +441,13 @@ def _edit_tool(toolset: MinimalToolset, path: str, search: str, replace: str) ->
 
 
 async def _bash_tool_async(toolset: MinimalToolset, command: str, on_output=None,
-                           timeout: float = DEFAULT_TOOL_TIMEOUT) -> str:
+                           timeout: float = DEFAULT_TOOL_TIMEOUT, background: bool = False) -> str:
     # ``timeout`` is the harness's (the role's ``tool_timeout``), never the model's:
-    # it is not in the tool schema.
+    # it is not in the tool schema. ``background`` only says who may kill it; the
+    # harness is the one that does not wait (``Harness._start_background``).
     try:
-        return await toolset.run_async(command, timeout=timeout, on_output=on_output)
+        return await toolset.run_async(command, timeout=timeout, on_output=on_output,
+                                       background=background)
     except ToolError as e:
         return str(e)
 
@@ -458,14 +464,18 @@ async def _bash_tool_async(toolset: MinimalToolset, command: str, on_output=None
             "command": {
                 "type": "string",
                 "description": "Shell command to execute (e.g., 'ls -la', 'cat file.txt | grep pattern')",
-            }
+            },
+            "background": {
+                "type": "boolean",
+                "description": "Don't wait: the output comes in a later message when it ends",
+            },
         },
         "required": ["command"],
     },
     async_handler=_bash_tool_async,
 )
 def _bash_tool(toolset: MinimalToolset, command: str,
-               timeout: float = DEFAULT_TOOL_TIMEOUT) -> str:
+               timeout: float = DEFAULT_TOOL_TIMEOUT, background: bool = False) -> str:
     try:
         return toolset.run(command, timeout)
     except ToolError as e:

@@ -67,7 +67,7 @@ drawn as `qwen3:high  mode:agent  ctx 12.4k/32k  $0.12`, with `  shells:1  sandb
 - `{name}` is a value (`settings.STATUS_BAR_VALUES`, filled by
   `status_presenter._set_fields`): `endpoint`, `model`, `effort`, `role`,
   `context` (`12.4k/32k`, `~` while estimated), `cost`, `shells` (bash calls
-  running, empty when none; `Harness.running_tools`; named `running` until
+  running, background ones included, empty when none; `Harness.running_tools`; named `running` until
   2026-11-02, the old name is a load error giving the new one), `sandbox`, `state`,
   `workspace`, `spinner` (a frame while the server is checked).
 - `[ … ]` is a group: left out when a value directly in it is empty (a nested
@@ -358,8 +358,8 @@ the old tail until the next save. **`/stop`** cancels only the
 running generation (`stop_generation` sets `_stop_requested`; the worker keeps
 serving the queue). The presenter then `aclose()`s the harness stream so
 `Harness._abort_tool_calls` runs at once: it kills the running tool
-(`transport.cancel_active` — a bash process group, or the sandbox worker so an
-orphaned request cannot interleave with the next), answers every unanswered
+(`transport.cancel_active` — a bash process group, in a sandbox through the
+worker's `cancel` op; background commands go on), answers every unanswered
 call of the turn with a `[CANCELLED]` tool message (keeping history a valid
 request), and clears stale permission answers (`PermissionGate.clear_pending`,
 so a late "allow" cannot approve the next prompt). The presenter also closes
@@ -372,7 +372,20 @@ Ctrl+C is read as a raw `\x03` byte by the compositor's input loop
 `shutdown_event`. `agent_worker` races its queue against `shutdown_event`, and a
 `shutdown_watcher` task cancels any in-flight generation, so one Ctrl+C exits
 promptly and cleanly. `main.py` also swallows a stray `KeyboardInterrupt` so a
-mis-timed interrupt never prints a traceback.
+mis-timed interrupt never prints a traceback. The watcher and `run()`'s
+`finally` also call `Harness.kill_background()`: no background command
+outlives moka.
+
+## Turn end and background notes
+
+After a generation the worker checks, in order: a background note waiting
+(`Harness.background_waiting`, a command ended as the turn finished) queues a
+resume turn `(None, None, [])`; then, with nothing queued, `notify_turn_end()`
+writes `ui.turn_end_notify` — `"bell"` (`\a`) or `"osc9"`
+(`ESC ] 9 ; moka: turn done BEL`, a desktop notification), `""` nothing. A
+stopped turn (`CancelledError`) does neither. `chatTUI.on_background_done` (the
+harness hook) refreshes `{shells}` and, idle with an empty queue, queues the
+same resume turn; the input's draft is untouched.
 
 ## Debug view (`/debug`)
 
@@ -615,6 +628,13 @@ Every message displayed in the chat history has a `MsgType` that controls its ti
 | `ToolCallMsg` | "tool" | TOOL | OUTPUT, COPY |
 | `ToolOutputMsg` | "output" | MUTED | OUTPUT, COPY |
 | `QuestionMsg` | "question" | PERMISSION | COPY |
+| `BackgroundMsg` | "background" | MUTED | COPY |
+
+`BackgroundMsg` is the transcript line of a background command's note
+(`events.BackgroundDone.label`, e.g. `bg1 exited with code 0 after 42s · npm
+test`), above the reply it started (moved above the wait line); restored from
+the history entry's `label` (`source: "background"`). Not a `SysMsg`, so it
+stays in the transcript instead of the notice band.
 
 `clamped` types (`ThinkingMsg`, `ToolCallMsg`) are
 *activity*: they stack with no gap; see the spacing rule below.

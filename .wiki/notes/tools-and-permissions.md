@@ -65,14 +65,14 @@ sent, and the transcript and `/import` skip it (the `read` line shows
 
 `bash` runs through `ShellTool`, whose `run_async` path is cancellable: `/stop`
 terminates the process group (via `Harness._abort_tool_calls` →
-`transport.cancel_active`; in a sandbox the worker is killed and respawns on
-the next request). It also streams: `on_output
+`transport.cancel_active`; in a sandbox a `cancel` op kills that request's
+command, and background commands and the worker go on). It also streams: `on_output
 (stream, chunk)` forwards interim stdout/stderr, the harness emits a
 `ToolOutput` event per chunk, and the UI routes them to the activity surface.
 The same callback path serves in-process and sandboxed `bash`.
 
-One call runs at a time (`Harness._running_tool`, a `RunningTool`: id, name,
-args, start time, task); a command backgrounded with `&` still holds the call
+One call of the turn runs at a time (`Harness._running_tool`, a `RunningTool`: id, name,
+args, start time, task; background commands are apart, below); a command backgrounded with `&` still holds the call
 until it exits, since the pipes stay open. `Harness.cancel_tool(id)` kills just
 that call (same `transport.cancel_active`) without stopping the turn: its
 result becomes `outcome="cancelled"` (`cancelled by the user after Ns` plus the
@@ -82,6 +82,28 @@ reaches it three ways: `k` (`MsgAction.KILL`) on a running bash line, `/shells`
 second while open; Enter selects the call's line in the transcript,
 `[^K] kill` kills it), and the status bar's `{shells}` count (Enter on it opens
 `/shells`).
+
+### Background bash
+
+`bash` with `background: true` (the one schema addition; there is no read by
+id) is approved like any call, then `Harness._start_background` starts it as a
+task, keyed by call id in `Harness._background` (`RunningTool.job` = `bg1`,
+`bg2`…), and answers at once: `Started in the background as bg1…` (naming the
+role's `tool_timeout`, which applies as usual). Its output is kept in memory
+(`on_output` pieces). When it ends (exit, timeout, `cancel_tool`, error),
+`_background_ended` queues a note — `<system-reminder>` with id, command, how
+it ended and the elided output (`[exit:N]` result, else the pieces) — and calls
+`Harness.on_background_done` (set by the UI). Notes join history as
+`{"role": "user", "source": "background", "label": …}` at the top of
+`_agent_steps` (after steers), each yielding `events.BackgroundDone`; a final
+answer with notes waiting loops once more instead of ending. Idle, the UI
+queues `(None, None, [])` and `Harness.resume` runs a turn for them (also after
+a turn that ended as one arrived); a turn waiting on a permission or `ask` form
+takes them only after the answer. `running_tools()` lists background commands
+after the turn's call (`/shells`, `{shells}`, `k`). `kill_background()` kills
+them all with no notes: on exit (`chatTUI` shutdown), `/clear`
+(`clear_history`) and `load_history`. In-process, a background run does not
+take `ShellTool._active_proc` (cancelling its task kills its process group).
 
 The tool *bodies* are stateless functions in `worker.py` (stdlib-only). The
 `Harness` owns all state and passes a `cwd` in. The only stateful adapter is

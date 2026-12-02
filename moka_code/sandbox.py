@@ -371,6 +371,11 @@ class SandboxProcess:
         self.on_stderr = on_stderr
         self._proc: Optional[asyncio.subprocess.Process] = None
         self._stderr_task: Optional[asyncio.Task] = None
+        # The running worker's reader (``_read_frames``) and its requests
+        # waiting for a reply: id -> (future, on_output, background).
+        self._reader_task: Optional[asyncio.Task] = None
+        self._pending: dict[int, tuple] = {}
+        self._start_lock: Optional[asyncio.Lock] = None
         self._next_id = 1
         self.start_count = 0
         self.last_stderr: list[str] = []
@@ -401,9 +406,15 @@ class SandboxProcess:
         return self._proc is not None and self._proc.returncode is None
 
     async def start(self) -> None:
-        """Start the worker if it is not already running."""
-        if self.running:
-            return
+        """Start the worker if it is not already running (once, when requests
+        come together)."""
+        if self._start_lock is None:
+            self._start_lock = asyncio.Lock()
+        async with self._start_lock:
+            if not self.running:
+                await self._spawn()
+
+    async def _spawn(self) -> None:
         self._proc = await asyncio.create_subprocess_exec(
             *self.command,
             cwd=self.cwd,
@@ -414,6 +425,8 @@ class SandboxProcess:
         )
         self.start_count += 1
         self._stderr_task = asyncio.create_task(self._drain_stderr())
+        self._pending = {}
+        self._reader_task = asyncio.create_task(self._read_frames(self._proc, self._pending))
 
     async def _drain_stderr(self) -> None:
         proc = self._proc
@@ -440,16 +453,20 @@ class SandboxProcess:
         """
         await self.start()
         proc = self._proc
+        pending = self._pending
         assert proc is not None and proc.stdin is not None and proc.stdout is not None
 
         request_id = self._next_id
         self._next_id += 1
         payload = json.dumps({"id": request_id, "tool": tool, "args": args}) + "\n"
+        reply = asyncio.get_running_loop().create_future()
+        pending[request_id] = (reply, on_output, bool(args.get("background")))
 
         try:
             proc.stdin.write(payload.encode("utf-8"))
             await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as e:
+            pending.pop(request_id, None)
             await self.stop()
             raise SandboxProcessError(f"worker is not accepting requests: {e}")
 
@@ -460,21 +477,37 @@ class SandboxProcess:
             # 0 or less: no limit on the command, so none on the request either.
             limit = args["timeout"] + _BASH_SLACK if args["timeout"] > 0 else None
         try:
-            return await asyncio.wait_for(
-                self._read_response(request_id, on_output), timeout=limit
-            )
+            return await asyncio.wait_for(reply, timeout=limit)
         except asyncio.TimeoutError:
-            await self.stop()
+            pending.pop(request_id, None)
+            self._send_cancel(proc, request_id)
+            if not pending:         # nothing else runs there: start afresh
+                await self.stop()
             raise SandboxTimeoutError(f"worker timed out after {limit:g}s")
-        except SandboxError:
+        except asyncio.CancelledError:
+            # Stopped or killed by the user: the worker drops it too.
+            pending.pop(request_id, None)
+            self._send_cancel(proc, request_id)
             raise
-        except ValueError:      # a reply line over the pipe limit
-            await self.stop()
-            raise SandboxProcessError(
-                f"worker reply over {_PIPE_LIMIT >> 20} MB (read less at a time)")
-        except Exception as e:  # pragma: no cover - defensive
-            await self.stop()
-            raise SandboxProcessError(str(e))
+
+    @staticmethod
+    def _send_cancel(proc, request_id: int) -> None:
+        try:
+            if proc.returncode is None and proc.stdin is not None and not proc.stdin.is_closing():
+                proc.stdin.write((json.dumps({"op": "cancel", "id": request_id}) + "\n").encode())
+        except Exception:  # pragma: no cover - best effort
+            pass
+
+    def cancel_foreground(self) -> bool:
+        """Kill the running non-background requests' commands (their replies
+        still come, with the output so far); background ones go on."""
+        proc = self._proc
+        ids = [rid for rid, (_, _, background) in self._pending.items() if not background]
+        if proc is None or not ids:
+            return False
+        for request_id in ids:
+            self._send_cancel(proc, request_id)
+        return True
 
     async def _drain_stderr_briefly(self, timeout: float = 0.3) -> None:
         """Give the stderr reader a moment to finish after the process exits."""
@@ -486,39 +519,58 @@ class SandboxProcess:
         except (asyncio.TimeoutError, asyncio.CancelledError):
             pass
 
-    async def _read_response(
-        self,
-        request_id: int,
-        on_output: Optional[Callable[[str, str], None]] = None,
-    ) -> str:
-        proc = self._proc
-        assert proc is not None and proc.stdout is not None
-        while True:
-            line = await proc.stdout.readline()
-            if not line:
-                # Surface the runtime's own error instead of a bare EOF.
-                await self._drain_stderr_briefly()
-                detail = " | ".join(self.last_stderr[-3:]) or "no stderr"
-                code = proc.returncode
-                raise SandboxProcessError(
-                    f"worker exited before responding (exit={code}): {detail}"
-                )
-            text = line.decode("utf-8", errors="replace").rstrip("\r\n")
-            if not text:
-                continue
-            try:
-                frame = json.loads(text)
-            except json.JSONDecodeError:
-                raise SandboxProcessError(f"unexpected output from worker: {text!r}")
-            if frame.get("id") != request_id:
-                continue  # stray line from a previous/unknown request
-            if "stream" in frame:
-                if on_output is not None:
-                    on_output(frame.get("stream", ""), frame.get("data", ""))
-                continue
-            if frame.get("ok"):
-                return frame.get("result", "")
-            raise SandboxError(frame.get("error", "unknown worker error"))
+    async def _read_frames(self, proc, pending: dict) -> None:
+        """Route one worker's frames to its waiting requests, by id (requests
+        run concurrently). When the worker ends or misbehaves, every request
+        still waiting fails with why."""
+        error: Optional[SandboxError] = None
+        try:
+            while error is None:
+                line = await proc.stdout.readline()
+                if not line:
+                    # Surface the runtime's own error instead of a bare EOF.
+                    await self._drain_stderr_briefly()
+                    detail = " | ".join(self.last_stderr[-3:]) or "no stderr"
+                    error = SandboxProcessError(
+                        f"worker exited before responding (exit={proc.returncode}): {detail}")
+                    break
+                text = line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if not text:
+                    continue
+                try:
+                    frame = json.loads(text)
+                except json.JSONDecodeError:
+                    error = SandboxProcessError(f"unexpected output from worker: {text!r}")
+                    break
+                entry = pending.get(frame.get("id"))
+                if entry is None:
+                    continue    # a reply nobody waits for (cancelled, timed out)
+                reply, on_output, _ = entry
+                if "stream" in frame:
+                    if on_output is not None:
+                        on_output(frame.get("stream", ""), frame.get("data", ""))
+                    continue
+                pending.pop(frame.get("id"), None)
+                if reply.done():
+                    continue
+                if frame.get("ok"):
+                    reply.set_result(frame.get("result", ""))
+                else:
+                    reply.set_exception(SandboxError(frame.get("error", "unknown worker error")))
+        except ValueError:      # a reply line over the pipe limit
+            error = SandboxProcessError(
+                f"worker reply over {_PIPE_LIMIT >> 20} MB (read less at a time)")
+        except asyncio.CancelledError:
+            error = SandboxProcessError("worker stopped")
+        except Exception as e:  # pragma: no cover - defensive
+            error = SandboxProcessError(str(e))
+        for reply, _, _ in pending.values():
+            if not reply.done():
+                reply.set_exception(error)
+        pending.clear()
+        if self._proc is proc and proc.returncode is None:
+            # The stream is unusable: the next request starts a fresh worker.
+            self.kill()
 
     def kill(self) -> bool:
         """Synchronously kill the worker (used by the stop button).
@@ -547,6 +599,11 @@ class SandboxProcess:
         self._proc = None
         if proc is None:
             return
+        reader, self._reader_task = self._reader_task, None
+        if reader is not None:
+            # Its waiting requests fail; the leftover output is discarded below.
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
 
         if proc.returncode is None:
             try:
@@ -637,9 +694,11 @@ class SandboxTransport:
             return str(e)
 
     def cancel_active(self, name: str) -> bool:
+        """Kill the turn's running command; background ones and the worker
+        they run in go on."""
         if name != "bash":
             return False
-        return self.process.kill()
+        return self.process.cancel_foreground()
 
     def close(self) -> None:
         """Synchronously tear down the worker (used when swapping sandboxes)."""

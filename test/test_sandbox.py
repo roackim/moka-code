@@ -375,19 +375,32 @@ def test_transport_streams_bash_output(tmp_path):
     assert "streamed" in result
 
 
-def test_transport_cancel_kills_the_worker(tmp_path):
+def test_transport_cancel_kills_the_command_not_the_worker(tmp_path):
+    """2026-12-02: a stop kills the turn's command only; a background one, and
+    the worker it runs in, go on. Cancelling a background request's task kills it."""
     transport = SandboxTransport.from_spec(ContainerSpec("none"), tmp_path, timeout=30.0)
 
     async def scenario():
         try:
-            task = asyncio.create_task(
-                transport.execute("bash", {"command": "sleep 30"})
-            )
-            await wait_until(lambda: transport.process.running)
+            background = asyncio.create_task(transport.execute(
+                "bash", {"command": "sleep 30", "background": True}))
+            seen = []
+            task = asyncio.create_task(transport.execute(
+                "bash", {"command": "echo partial; sleep 30"},
+                on_output=lambda stream, data: seen.append(data)))
+            await wait_until(lambda: len(transport.process._pending) == 2 and seen)
+            started = transport.process.start_count
             assert transport.cancel_active("bash") is True
-            with pytest.raises(SandboxError):
-                await asyncio.wait_for(task, timeout=5)
+            result = await asyncio.wait_for(task, timeout=5)
+            assert "partial" in result and "[exit:-9]" in result
+            assert not background.done() and transport.process.running
+            assert transport.process.start_count == started
             assert transport.cancel_active("read") is False
+
+            background.cancel()
+            await asyncio.gather(background, return_exceptions=True)
+            assert transport.process._pending == {}
+            assert await transport.execute("bash", {"command": "echo still"}) == "[stdout]\nstill\n[exit:0]"
         finally:
             await transport.stop()
 
