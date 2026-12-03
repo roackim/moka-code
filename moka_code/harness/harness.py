@@ -101,9 +101,17 @@ class Harness:
     # and on /reload only (``load_agents_md``), so the prompt stays cacheable.
     agents_md = ""
     agents_md_error: Optional[str] = None
+    # Tool names never offered to the model (see ``__init__``).
+    hidden_tools: frozenset = frozenset()
 
     def __init__(self, workspace_path: str | None = None,
-                 transport: Optional[ToolTransport] = None):
+                 transport: Optional[ToolTransport] = None,
+                 role=None, endpoint: Optional[Endpoint] = None,
+                 hidden_tools: frozenset = frozenset()):
+        """``role`` / ``endpoint``: start on these instead of the last ones
+        used (``state.toml``). ``hidden_tools``: tool names never offered to
+        the model whatever the role says (``moka prompt`` hides ``ask``)."""
+        self.hidden_tools = frozenset(hidden_tools)
         self.debug_stream = get_debug_stream()
         self.state = AgentState.IDLE
         self.history = []
@@ -121,7 +129,7 @@ class Harness:
         # used, else the user's ``agent`` file, else the first role file that
         # loads; with none, a placeholder without tools (the notice band says so).
         from moka_code.harness import roles
-        self.role = roles.default_role()
+        self.role = role if role is not None else roles.default_role()
         self._role_stat = roles.role_file_stat(self.role.name)
 
         # Permission gate turns the role's per-tool setting into a decision.
@@ -169,7 +177,8 @@ class Harness:
         # The selected server's endpoint, or ``None`` until a model is picked
         # (/model); nothing is guessed. Resolved here, not from a module-level
         # snapshot, so server settings are never stale.
-        self.endpoint: Optional[Endpoint] = get_active_endpoint()
+        self.endpoint: Optional[Endpoint] = (
+            endpoint if endpoint is not None else get_active_endpoint())
         self._last_usage: Optional[TokenUsage] = None
 
         # Reasoning of the response being streamed: text, and the provider's
@@ -360,7 +369,7 @@ class Harness:
         (in-process or sandbox). MCP tools come from the connected servers the
         role's ``[mcps]`` table enables, each bound to its server's transport.
         """
-        enabled = self.role.enabled_tool_names()
+        enabled = self.role.enabled_tool_names() - self.hidden_tools
         self.tools_map = {
             name: tool
             for name, tool in create_toolset(
@@ -635,6 +644,10 @@ class Harness:
     def background_waiting(self) -> bool:
         """A background command's note waits for a turn to take it."""
         return bool(self._background_notes)
+
+    def background_running(self) -> bool:
+        """A background command is still running (its note is to come)."""
+        return bool(self._background)
 
     def kill_background(self) -> None:
         """Kill every background command (moka exits, the conversation is
@@ -1829,18 +1842,26 @@ def get_harness(config_path: str | None = None) -> Harness:
         from moka_code import projects
 
         project = projects.load_project(workspace)
-        spec = projects.active_spec(project)
-        transport = _build_transport(spec, workspace)
-        _harness = Harness(workspace, transport=transport)
-        _harness._sandbox_runtime = getattr(spec, "runtime", "none")
-        _harness.track_sandbox(getattr(project, "active", None))
-        _harness.sandbox_problem = _sandbox_problem(spec, getattr(project, "active", None))
-        # A conversation that starts in a sandbox must tell the model so (the
-        # notice otherwise only appears when the sandbox changes).
-        if getattr(spec, "enabled", False):
-            _harness._record_sandbox_change(
-                spec.runtime, getattr(spec, "instructions", "") or "")
+        _harness = build_harness(workspace, projects.active_spec(project),
+                                 getattr(project, "active", None))
     return _harness
+
+
+def build_harness(workspace: str, spec, sandbox_name: Optional[str],
+                  history: Optional[List[Dict[str, Any]]] = None, **kwargs) -> Harness:
+    """A harness running its tools in sandbox ``spec`` (None: on the host),
+    continuing ``history`` if given; ``kwargs`` go to ``Harness``. A
+    conversation that starts in a sandbox is told so (the notice otherwise
+    only appears when the sandbox changes)."""
+    harness = Harness(workspace, transport=_build_transport(spec, workspace), **kwargs)
+    if history is not None:
+        harness.load_history(history)
+    harness._sandbox_runtime = getattr(spec, "runtime", "none")
+    harness.track_sandbox(sandbox_name)
+    harness.sandbox_problem = _sandbox_problem(spec, sandbox_name)
+    if getattr(spec, "enabled", False):
+        harness._record_sandbox_change(spec.runtime, getattr(spec, "instructions", "") or "")
+    return harness
 
 
 def _sandbox_problem(spec, sandbox_id: str | None = None) -> str | None:

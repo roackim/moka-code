@@ -28,15 +28,21 @@ See [notes/architecture.md](../notes/architecture.md), [notes/tools-and-permissi
 - Background bash: `_start_background()`, `_background_ended()` (queues a note,
   calls `on_background_done`), `_take_background_notes()` (history entries
   `source: "background"` + `events.BackgroundDone`, at the top of each loop
-  step), `background_waiting()`, `kill_background()` (exit, `/clear`,
+  step), `background_waiting()`, `background_running()`, `kill_background()` (exit, `/clear`,
   `load_history`); `resume()` also runs a turn for waiting notes. See
   [notes/tools-and-permissions.md](../notes/tools-and-permissions.md)
 - `_build_transport(spec, workspace)` — builds a `SandboxTransport` for a
   `ContainerSpec` (lazy `moka_code.sandbox` import); empty/`none` → in-process
 - `set_sandbox(spec)` — swap the transport live (used by `/sandbox`): closes the
   old worker, rebuilds the tool map, records a `[Sandbox: …]` notice
-- `get_harness()` — loads the current project's active sandbox (by directory
-  name) and builds its transport
+- `get_harness()` — the TUI's harness: the current project's active sandbox
+  (by directory name), via `build_harness()`
+- `build_harness(workspace, spec, sandbox_name, history=None, **kwargs)` —
+  builds a `Harness` over `spec`'s transport, loads `history`, records the
+  `[Sandbox: …]` notice; `kwargs` reach `Harness(role=, endpoint=,
+  hidden_tools=)`: `role`/`endpoint` replace the last ones used
+  (`state.toml`), `hidden_tools` are never offered whatever the role says
+  (`moka prompt` hides `ask`). Used by `get_harness()` and `moka prompt`
 Key state: `AgentState` enum, message history list, active endpoint, active role, and thinking steering state (`_current_reasoning`, `_pending_thinking_prefill`, `_last_detected_thinking_tag`).
 
 ### `permissions.py`
@@ -57,6 +63,9 @@ The one harness→UI event protocol. A single union yielded by `Harness.chat()`:
 (interim tool stream chunks), `ToolResult` (`outcome` =
 completed/denied/error), `Usage`, `Error`, `Done`.
 The harness yields events; the UI renders them. There is no separate chunk/status type.
+`to_json(event)` is an event's JSON form (`{"v": SCHEMA_VERSION, "type": <class
+name>, <fields>}`), used by `moka prompt --print events`; `SCHEMA_VERSION` is
+raised only when a field is renamed or removed, or changes meaning.
 The former unused `SubagentsWaiting`/`SubagentResult`/`SubagentsDone` events were removed.
 
 ### `endpoint.py`
@@ -79,8 +88,8 @@ Also hosts `ModelInfo`, `ConnectionDiagnosis`, and `.local` hostname resolution
 helpers. Factories: `get_active_endpoint()` (= `get_endpoint(active_server)`,
 `None` when nothing is selected or the server is gone — there is no fallback
 endpoint; `Harness.endpoint` is then `None` and `chat()` refuses with "No model
-selected"), `get_endpoint(name)` (applies the server's own
-`last_model`, records `source` so `/reload` can tell whether the live endpoint
+selected"), `get_endpoint(name, model=None)` (applies `model`, else the
+server's own `last_model`, records `source` so `/reload` can tell whether the live endpoint
 is stale). Model facts (context window, image support, effort levels) are read
 from the live in-memory catalog (`catalog_entry`) when needed, never copied
 into the endpoint; `refresh_catalog(names)` rediscovers servers in parallel

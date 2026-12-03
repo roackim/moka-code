@@ -9,9 +9,36 @@ See [notes/architecture.md](../notes/architecture.md) for the full system overvi
 ## Files
 
 ### `main.py`
-Launcher. Seeds role files (`roles.ensure_roles_dir()`), builds the `Harness`
-via `get_harness()` (which activates the current project's sandbox, if any),
-applies the configured theme, and runs `chatTUI`.
+Launcher and command line (`argparse`): `moka list …` and `moka prompt …` go to
+`headless.py`; bare `moka` runs `startup.prepare()`, builds the `Harness` via
+`get_harness()` (which activates the current project's sandbox, if any),
+applies the configured theme, and runs `chatTUI`. The TUI modules are imported
+only on that path.
+
+### `startup.py`
+`prepare(workspace)` — what every command does first: legacy config migration,
+role / sandbox / prompt seeding, config file sync, `reload_config()`. Returns
+the notes to show; load errors stay in `settings.config.load_errors`.
+
+### `headless.py`
+`moka list` and `moka prompt` (`docs/headless.md`, `plans/headless.md`). No
+`ui/` import; stdout carries only the output, stderr `moka: …` lines. Exit 0
+ok, 1 run failed, 2 setup error (`SetupError`; `RunError` is 1).
+- Choices: `resolve_model()` (flags, else `state.toml`; `--model` alone: the
+  last server if it lists it, else the first that does), `resolve_effort()`
+  (checked against the catalog's levels), `resolve_role()` (`--role`, the
+  `--load` file's, `last_role`, `agent`), `resolve_sandbox()`. An unknown name
+  from any source is a `SetupError` naming its source and the fixing flag,
+  never a fallback; nothing is written to `state.toml` / `project.toml`.
+- `_run()` drives the turn: a `PermissionRequest` that would ask is denied
+  with `NO_APPROVER`, `Questions` dismissed (the `ask` tool is hidden via
+  `hidden_tools`), background commands waited for (`on_background_done` →
+  `resume()`), SIGINT / SIGTERM cancel the turn (exit 130 / 143) and the
+  conversation is still saved to `--save` (images embedded); without it
+  nothing is kept (never a project session).
+- `_Printer` writes `--print final | all | events`; `call_line()` /
+  `result_text()` format tool blocks for `all`, `events.to_json()` for
+  `events`.
 
 ### `settings.py`
 `Config` — plain class instantiating the split, user-level config under

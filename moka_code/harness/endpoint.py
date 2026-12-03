@@ -531,8 +531,9 @@ def get_active_endpoint() -> Optional[Endpoint]:
     return get_endpoint(name) if name else None
 
 
-def get_endpoint(name: str) -> Optional[Endpoint]:
-    """Build a configured endpoint by name, applying its model selection.
+def get_endpoint(name: str, model: Optional[str] = None) -> Optional[Endpoint]:
+    """Build a configured endpoint by name, applying its model selection
+    (``model``: this one instead of the last one picked, nothing saved).
 
     Model facts (context window, image support, effort levels) are read from
     the live catalog (:func:`refresh_catalog`) when needed, never copied.
@@ -543,7 +544,7 @@ def get_endpoint(name: str) -> Optional[Endpoint]:
     if data is None:
         return None
     endpoint = make_endpoint(name, data)
-    selected = settings.config.get_model_for_server(name)
+    selected = model or settings.config.get_model_for_server(name)
     if selected is not None:
         endpoint._selected_model = selected
     endpoint.source = (dict(data), selected)

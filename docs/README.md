@@ -11,6 +11,7 @@ overview; these pages go into more detail.
 | [MCP servers](mcp.md) | You want the model to use tools from an MCP server |
 | [Configuration](configuration.md) | You need to find, edit, or reload a setting |
 | [Sandboxes](sandboxes.md) | You want tools to run inside podman, docker, or bubblewrap |
+| [Scripts and headless runs](headless.md) | You want to run moka from a script: `moka list`, `moka prompt` |
 | [Troubleshooting](troubleshooting.md) | Something does not connect, list models, or start |
 
 For the complete command list, run `/help` inside moka. For contributor setup,

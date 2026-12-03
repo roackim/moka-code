@@ -1,6 +1,7 @@
 """Main entry point for moka
 
-A TUI chat app for self-hosted LLM agents.
+A TUI chat app for self-hosted LLM agents. ``moka list`` and ``moka prompt``
+run without it (``moka_code.headless``).
 """
 
 import argparse
@@ -8,8 +9,47 @@ import os
 import sys
 import asyncio
 
-from moka_code.harness.harness import get_harness
-from moka_code.ui.app import chatTUI
+
+def _parser() -> argparse.ArgumentParser:
+    from moka_code import __version__
+
+    parser = argparse.ArgumentParser(prog="moka", description="A terminal coding assistant.")
+    parser.add_argument("-r", "--resume", action="store_true",
+                        help="pick a saved session of this project to resume")
+    parser.add_argument("-V", "--version", action="version", version=f"moka {__version__}")
+    commands = parser.add_subparsers(dest="command", metavar="{list,prompt}")
+
+    listing = commands.add_parser(
+        "list", help="print what can be chosen (one name per line)",
+        description="Print what can be chosen: each line is a value for the "
+                    "matching moka prompt flag.")
+    listing.add_argument("what", choices=["servers", "models", "efforts", "roles", "sandboxes"])
+    listing.add_argument("--server", metavar="NAME", help="models / efforts of this server")
+    listing.add_argument("--model", metavar="ID", help="efforts of this model")
+    listing.add_argument("--json", action="store_true",
+                         help="details as one JSON array; the default is marked")
+
+    prompt = commands.add_parser(
+        "prompt", help="run one turn without the TUI and exit",
+        description="Run one turn without the TUI: the model's messages on stdout, "
+                    "everything else on stderr.")
+    prompt.add_argument("task", help="the message to send")
+    prompt.add_argument("--load", metavar="FILE",
+                        help="start from this conversation file (never written)")
+    prompt.add_argument("--save", metavar="FILE",
+                        help="write the conversation here after the run (may be --load's path)")
+    prompt.add_argument("--print", dest="output", choices=["final", "all", "events"],
+                        default="final",
+                        help="final: the model's messages (default); all: also thinking "
+                             "and tool calls; events: JSONL")
+    prompt.add_argument("--server", metavar="NAME")
+    prompt.add_argument("--model", metavar="ID")
+    prompt.add_argument("--effort", metavar="LEVEL")
+    prompt.add_argument("--role", metavar="NAME")
+    where = prompt.add_mutually_exclusive_group()
+    where.add_argument("--sandbox", metavar="NAME")
+    where.add_argument("--no-sandbox", action="store_true", help="run tools on the host")
+    return parser
 
 
 def main():
@@ -17,13 +57,17 @@ def main():
     Main entry point for moka.
     Wrapps the chatTUI in an async event loop and handles keyboard interrupts gracefully.
     """
-    from moka_code import __version__
-
-    parser = argparse.ArgumentParser(prog="moka", description="A terminal coding assistant.")
-    parser.add_argument("-r", "--resume", action="store_true",
-                        help="pick a saved session of this project to resume")
-    parser.add_argument("-V", "--version", action="version", version=f"moka {__version__}")
+    parser = _parser()
     args = parser.parse_args()
+
+    if args.command is not None:
+        if args.resume:
+            parser.error(f"--resume does not apply to moka {args.command}")
+        from moka_code import headless
+
+        if args.command == "list":
+            return headless.run_list(args)
+        return headless.run_prompt(args)
 
     # A shell opened by moka's /terminal is marked; moka must not nest in it
     # (two TUIs would fight over one terminal). Refuse before touching it.
@@ -35,25 +79,12 @@ def main():
 
     # Initialize harness first
     print("Initializing moka...")
-    from moka_code.harness import roles
-    from moka_code import projects, prompts, settings
+    from moka_code import settings, startup
+    from moka_code.harness.harness import get_harness
+    from moka_code.ui.app import chatTUI
 
-    # Before anything creates ~/.config/moka: carry the pre-rename config over.
-    migration_notice = settings.migrate_legacy_config_dir()
-    roles.ensure_roles_dir()
-    projects.seed_default_sandbox(os.getcwd())
-    prompts.seed_global_prompts()
-    # Insert commented lines for newly added config keys (and drop retired ones)
-    # in existing files, then reload so the fresh file is what the app sees.
-    changed = settings.sync_config_files()
-    notes = [migration_notice] if migration_notice else []
-    if changed:
-        notes.append(f"config: new settings added to {', '.join(changed)} "
-                     f"→ /config {changed[0]}")
-    for section, reason in settings.config.last_sync_skips:
-        notes.append(f"config {section}: sync skipped ({reason})")
     # Load errors stay on the banner (``chatTUI.setup_notes``) until fixed.
-    settings.reload_config()
+    notes = startup.prepare(os.getcwd())
     harness = get_harness()
     print()
 

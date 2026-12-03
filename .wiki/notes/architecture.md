@@ -38,8 +38,10 @@ per-project sandbox definitions. See [sandbox.md](./sandbox.md).
 
 ## Entry Point
 
-`moka_code/main.py` — async launcher that:
-1. Loads config via `settings.py` (and syncs flat section templates)
+`moka_code/main.py` — parses the command line; `moka list` / `moka prompt`
+go to `headless.py` (no TUI). Bare `moka`:
+1. `startup.prepare()` migrates, seeds, syncs and loads the config (shared
+   with the subcommands)
 2. Builds the `Harness` via `get_harness()`, which activates the current
    project's sandbox (if any) as its tool transport
 3. Instantiates `chatTUI` and starts the async event loop

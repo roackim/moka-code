@@ -218,3 +218,17 @@ Event = Union[
     Questions, ToolStarted, ToolOutput, ToolResult, Usage, Error, Notice,
     CompactionStarted, CompactionText, Compacted, CompactionFailed, Done
 ]
+
+
+#: Version of the JSON form of events (``to_json``). Raise it when a field is
+#: renamed or removed, or its meaning changes; a new event or field keeps it.
+SCHEMA_VERSION = 1
+
+
+def to_json(event: Event) -> dict:
+    """One event as a JSON object: ``{"v": SCHEMA_VERSION, "type": "<class
+    name>", <its fields>}``. A value JSON cannot hold (a steer key) is left to
+    the caller's ``default=``."""
+    from dataclasses import asdict
+
+    return {"v": SCHEMA_VERSION, "type": type(event).__name__, **asdict(event)}

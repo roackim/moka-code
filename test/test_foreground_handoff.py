@@ -171,8 +171,9 @@ def test_moka_refuses_to_start_inside_its_own_terminal(monkeypatch, capsys):
     import moka_code.main as main_mod
 
     monkeypatch.setenv("MOKA_TERMINAL", "4242")
-    monkeypatch.setattr(main_mod, "get_harness",
-                        lambda: pytest.fail("must refuse before any setup"))
+    monkeypatch.setattr("sys.argv", ["moka"])
+    monkeypatch.setattr("moka_code.startup.prepare",
+                        lambda workspace: pytest.fail("must refuse before any setup"))
 
     assert main_mod.main() == 1
     err = capsys.readouterr().err
