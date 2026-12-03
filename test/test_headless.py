@@ -58,7 +58,7 @@ def _harness(tmp_path, tools, replies):
 
 def _run(harness, task, mode="final"):
     out = io.StringIO()
-    code = asyncio.run(headless._run(harness, task, headless._Printer(mode, out)))
+    code = asyncio.run(headless.drive_prompt(harness, task, headless._Printer(mode, out)))
     return code, out.getvalue()
 
 
@@ -93,7 +93,8 @@ def test_events_are_versioned_json_lines(tmp_path):
     assert code == 0
     assert all(line["v"] == events.SCHEMA_VERSION for line in lines)
     assert {"type": "Token", "text": "ok", "v": 1} in lines
-    assert lines[-1]["type"] == "Done"
+    assert [line["type"] for line in lines[-2:]] == ["Done", "TurnEnded"]
+    assert lines[-1]["outcome"] == "done"
 
 
 def test_a_tool_set_to_ask_is_denied_and_the_ask_tool_is_hidden(tmp_path):
@@ -143,7 +144,7 @@ def test_sigterm_stops_the_turn_kills_the_command_and_keeps_a_valid_history(tmp_
     async def scenario():
         loop = asyncio.get_running_loop()
         loop.call_later(0.8, os.kill, os.getpid(), signal.SIGTERM)
-        return await headless._run(harness, "go", headless._Printer("final", io.StringIO()))
+        return await headless.drive_prompt(harness, "go", headless._Printer("final", io.StringIO()))
 
     assert asyncio.run(scenario()) == 143
     pid = int((tmp_path / "pid").read_text())

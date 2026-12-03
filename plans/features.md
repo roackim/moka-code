@@ -9,7 +9,7 @@ Agreed in discussion, 2026-12-01. Direction, not state.
 | 3 | `@file` | **Done** (already existed) | A fuzzy file picker inserts the path only; the model reads the file. |
 | 4 | Fork | **Todo** | Copy the session up to message N. `/fork` opens it in a new tab (needs #5). |
 | 5 | Tabs | **Needs design** | Several conversations in one moka, agents working in parallel. Open: concurrent requests sharing llama.cpp's slots; two agents editing the same workspace; how a tab shows busy / waiting for you. |
-| 6 | Headless `moka prompt` | **Done** | See [headless.md](headless.md): phase 1 `moka list`, phase 2 `moka prompt`; user guide [docs/headless.md](../docs/headless.md). `moka serve` not designed. |
+| 6 | Headless `moka prompt` | **Done** | See [headless.md](headless.md): phase 1 `moka list`, phase 2 `moka prompt`; user guide [docs/headless.md](../docs/headless.md). `moka serve` (one conversation driven over JSON-RPC, for the meta harness): done, see [serve.md](serve.md). |
 | 7 | `[write.rules]` / `[edit.rules]` | **Parked** | Path globs, escalate-only like `[bash.rules]`. A guard rail bash can bypass. Add when a real mistake shows the first rule. |
 
 ## Dropped

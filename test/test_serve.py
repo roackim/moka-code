@@ -1,0 +1,261 @@
+"""``moka serve`` (plans/serve.md): one conversation driven by JSON-RPC lines;
+asks wait for the driver, a turn can be stopped or steered, the conversation
+is saved after every turn."""
+
+import asyncio
+import json
+
+from moka_code import headless
+from moka_code.harness import events
+from moka_code.harness.endpoint import Chunk, ToolCallPiece
+from moka_code.harness.harness import build_harness
+from moka_code.harness.providers import LlamaCpp
+from moka_code.harness.roles import Role
+
+from conftest import wait_until
+
+
+def _calls(*calls):
+    return Chunk(tool_calls=[ToolCallPiece(index=i, id=call_id, name=name, arguments=json.dumps(args))
+                             for i, (call_id, name, args) in enumerate(calls)])
+
+
+def _conversation(tmp_path, tools, replies, save=None):
+    """A conversation whose model answers ``replies[n]`` to its n-th request
+    (a list of chunks; a number in it waits that many seconds)."""
+    harness = build_harness(str(tmp_path), None, None, role=Role(name="t", tools=tools),
+                            endpoint=LlamaCpp(name="t", model="m"))
+    requests = []
+
+    async def completion(messages, tools=None):
+        requests.append(messages)
+        reply = replies[min(len(requests), len(replies)) - 1]
+        for item in reply if isinstance(reply, list) else [reply]:
+            if isinstance(item, (int, float)):
+                await asyncio.sleep(item)
+            else:
+                yield item
+
+    harness.endpoint.stream = completion
+    ready = events.Ready(protocol=1, moka="test", server="t", model="m", effort=None,
+                         role="t", sandbox=None, tools=sorted(harness.tools_map),
+                         history=list(harness.history))
+    return headless.Conversation(harness, ready, save, None), requests
+
+
+class Client:
+    """Drives ``headless.serve`` as the daemon would, over in-memory lines."""
+
+    def __init__(self, conversation):
+        self.reader = asyncio.StreamReader()
+        self.out = []
+        self.task = asyncio.ensure_future(
+            headless.serve(conversation, self.reader, self.out.append))
+
+    def send(self, request_id, method, **params):
+        self.raw(json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method,
+                             "params": params}))
+
+    def raw(self, line):
+        self.reader.feed_data((line + "\n").encode())
+
+    def events(self, kind=None):
+        return [m["params"] for m in self.out if m.get("method") == "event"
+                and (kind is None or m["params"]["type"] == kind)]
+
+    def response(self, request_id):
+        return next((m for m in self.out if "method" not in m and m.get("id") == request_id), None)
+
+    async def reply(self, request_id):
+        await wait_until(lambda: self.response(request_id) is not None)
+        return self.response(request_id)
+
+    async def turns(self, count):
+        await wait_until(lambda: len(self.events("TurnEnded")) >= count)
+        return [e["outcome"] for e in self.events("TurnEnded")]
+
+    async def close(self):
+        self.reader.feed_eof()
+        return await self.task
+
+
+def test_ready_first_then_a_turn_per_prompt_saved_after_each(tmp_path):
+    save = tmp_path / "run.json"
+    conversation, _ = _conversation(tmp_path, {}, [Chunk(text="hi"), Chunk(text="again")],
+                                    save=str(save))
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="hello")
+        assert (await client.reply(1))["result"] == {"steered": False}
+        assert await client.turns(1) == ["done"]
+        assert json.loads(save.read_text())["history"][-1]["content"] == "hi"
+        client.send(2, "prompt", text="more")
+        assert await client.turns(2) == ["done", "done"]
+        assert await client.close() == 0
+        return client
+
+    client = asyncio.run(scenario())
+    first = client.out[0]
+    assert first["method"] == "event" and first["params"]["type"] == "Ready"
+    assert [e["text"] for e in client.events("Token")] == ["hi", "again"]
+    assert json.loads(save.read_text())["history"][-1]["content"] == "again"
+
+
+def test_a_tool_set_to_ask_waits_for_approve(tmp_path):
+    conversation, _ = _conversation(tmp_path, {"bash": "ask"}, [
+        _calls(("c1", "bash", {"command": "touch made"})), Chunk(text="done")])
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="go")
+        await wait_until(lambda: client.events("PermissionRequest"))
+        await asyncio.sleep(0.05)
+        assert not (tmp_path / "made").exists()             # it waits
+        client.send(2, "approve", id="nope")
+        assert (await client.reply(2))["error"]["code"] == 1
+        client.send(3, "approve", id="c1")
+        assert (await client.reply(3))["result"] == {}
+        assert await client.turns(1) == ["done"]
+        await client.close()
+
+    asyncio.run(scenario())
+    assert (tmp_path / "made").exists()
+
+
+def test_deny_gives_the_reason_to_the_model(tmp_path):
+    conversation, _ = _conversation(tmp_path, {"bash": "ask"}, [
+        _calls(("c1", "bash", {"command": "touch made"})), Chunk(text="ok")])
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="go")
+        await wait_until(lambda: client.events("PermissionRequest"))
+        client.send(2, "deny", id="c1", reason="use the test runner")
+        await client.turns(1)
+        await client.close()
+
+    asyncio.run(scenario())
+    assert not (tmp_path / "made").exists()
+    [tool] = [m for m in conversation.harness.history if m.get("role") == "tool"]
+    assert "use the test runner" in tool["content"]
+
+
+def test_the_ask_tool_waits_for_answer(tmp_path):
+    conversation, requests = _conversation(tmp_path, {"ask": "yes"}, [
+        _calls(("q1", "ask", {"question": "Which?", "options": ["a", "b"]})), Chunk(text="ok")])
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="go")
+        await wait_until(lambda: client.events("Questions"))
+        [question] = client.events("Questions")[0]["items"]
+        client.send(2, "answer", answers={question["id"]: {"choices": ["b"]}})
+        assert (await client.reply(2))["result"] == {}
+        await client.turns(1)
+        client.send(3, "answer", answers=None)
+        assert (await client.reply(3))["error"]["code"] == 1  # nothing waits now
+        await client.close()
+
+    asyncio.run(scenario())
+    [tool] = [m for m in conversation.harness.history if m.get("role") == "tool"]
+    assert "b" in tool["content"]
+
+
+def test_stop_ends_the_turn_and_the_process_carries_on(tmp_path):
+    conversation, _ = _conversation(tmp_path, {"bash": "yes"}, [
+        _calls(("c1", "bash", {"command": "sleep 30"})), Chunk(text="next")])
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="go")
+        await wait_until(lambda: client.events("ToolStarted"))
+        client.send(2, "stop")
+        assert (await client.reply(2))["result"] == {"stopped": True}
+        assert await client.turns(1) == ["stopped"]
+        client.send(3, "prompt", text="again")
+        assert await client.turns(2) == ["stopped", "done"]
+        await client.close()
+
+    asyncio.run(scenario())
+    [tool] = [m for m in conversation.harness.history if m.get("role") == "tool"]
+    assert "CANCELLED" in tool["content"]
+
+
+def test_a_prompt_during_a_turn_steers_or_becomes_the_next_turn(tmp_path):
+    conversation, requests = _conversation(tmp_path, {"bash": "yes"}, [
+        [_calls(("c1", "bash", {"command": "sleep 0.3"}))],
+        Chunk(text="took the steer"),
+        [0.3, Chunk(text="answered")],
+        Chunk(text="the leftover"),
+    ])
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="go")
+        await wait_until(lambda: client.events("ToolStarted"))
+        client.send(2, "prompt", text="also this")          # joins after the tool
+        assert (await client.reply(2))["result"] == {"steered": True}
+        assert await client.turns(1) == ["done"]
+        assert client.events("Steered")[0]["key"] == 2
+        client.send(3, "prompt", text="second")
+        await wait_until(lambda: len(requests) == 3)
+        client.send(4, "prompt", text="late")               # the turn ends first
+        assert await client.turns(3) == ["done", "done", "done"]
+        await client.close()
+
+    asyncio.run(scenario())
+    users = [m["content"] for m in conversation.harness.history if m.get("role") == "user"]
+    assert users == ["go", "also this", "second", "late"]
+
+
+def test_a_background_command_ending_while_idle_starts_a_turn(tmp_path):
+    conversation, _ = _conversation(tmp_path, {"bash": "yes"}, [
+        _calls(("c1", "bash", {"command": "sleep 0.2; echo built", "background": True})),
+        Chunk(text="started"),
+        Chunk(text="built it"),
+    ])
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="go")
+        assert await client.turns(2) == ["done", "done"]   # the second one on its own
+        assert client.events("BackgroundDone")
+        await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_eof_during_a_turn_stops_it_and_ends_with_0(tmp_path):
+    conversation, _ = _conversation(tmp_path, {"bash": "yes"}, [
+        _calls(("c1", "bash", {"command": "sleep 30"}))])
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="go")
+        await wait_until(lambda: client.events("ToolStarted"))
+        assert await client.close() == 0
+        return client
+
+    client = asyncio.run(scenario())
+    assert [e["outcome"] for e in client.events("TurnEnded")] == ["stopped"]
+
+
+def test_protocol_errors(tmp_path):
+    conversation, _ = _conversation(tmp_path, {}, [Chunk(text="x")])
+
+    async def scenario():
+        client = Client(conversation)
+        client.raw("not json")
+        client.raw(json.dumps({"id": 1, "method": "prompt"}))
+        client.send(2, "fly")
+        client.send(3, "prompt", text="")
+        client.send(4, "kill", id="nope")
+        client.raw(json.dumps({"jsonrpc": "2.0", "method": "stop"}))   # no reply
+        await client.reply(4)
+        await client.close()
+        return client
+
+    client = asyncio.run(scenario())
+    errors = [m["error"]["code"] for m in client.out if "error" in m]
+    assert errors == [-32700, -32600, -32601, -32602, 1]

@@ -1,12 +1,13 @@
 # Scripts and headless runs
 
-Two subcommands run moka without its full-screen interface, for scripts and
+Three subcommands run moka without its full-screen interface, for scripts and
 for programs that drive moka:
 
 - `moka list` prints what can be chosen.
 - `moka prompt` runs one turn and exits.
+- `moka serve` runs one conversation that another program drives.
 
-Both write only their output to stdout. Notices, warnings and errors go to
+They write only their output to stdout. Notices, warnings and errors go to
 stderr, each line starting with `moka:`.
 
 ## moka list
@@ -112,7 +113,8 @@ session of the project. These files open in the interface with `/import`.
 
 - `--print events`: one JSON object per line for each event of the turn,
   for a program showing progress. Each has `"v"` (the format version) and
-  `"type"`.
+  `"type"`. The first is `Ready` (what the run uses, see `moka serve`); each
+  turn ends with `TurnEnded`.
 
 ### No one to ask
 
@@ -126,3 +128,56 @@ session of the project. These files open in the interface with `/import`.
 Exit codes: 0 the turn finished, 1 it failed (a server error, a full
 context), 2 nothing was sent (an unknown name, a missing `--load` file, a
 sandbox image that is not built, a role that needs a sandbox).
+
+## moka serve
+
+```text
+moka serve [--load FILE] [--save FILE]
+           [--server NAME] [--model ID] [--effort LEVEL]
+           [--role NAME] [--sandbox NAME | --no-sandbox]
+```
+
+One conversation for another program (a GUI, a supervisor): it reads
+commands on stdin and writes responses and events on stdout, one JSON-RPC
+2.0 message per line, until stdin closes. The flags, their choices and
+their errors are those of `moka prompt`; role, model and sandbox stay fixed
+for the process (to change one, end it and start `moka serve --load FILE`
+with other flags).
+
+Commands (a response comes when the command is accepted, not when the turn
+ends):
+
+| Method | Params | Does |
+|---|---|---|
+| `prompt` | `text` | Starts a turn. During one, joins it at the next tool boundary (`"steered": true`); one the turn ends without taking becomes the next turn. |
+| `stop` | | Stops the running turn. |
+| `approve` | `id` | Runs the tool call that waits for approval (a tool set to `ask`). |
+| `deny` | `id`, optional `reason` | Refuses it; the reason reaches the model. |
+| `answer` | `answers`: `{question id: {"choices": [...], "text": "..."}}`, or `null` to dismiss | Answers the `ask` tool's questions. |
+| `kill` | `id` | Kills one running tool call or background command; the turn carries on. |
+
+```text
+→ {"jsonrpc": "2.0", "id": 1, "method": "prompt", "params": {"text": "Fix the tests"}}
+← {"jsonrpc": "2.0", "method": "event", "params": {"v": 1, "type": "Ready", …}}
+← {"jsonrpc": "2.0", "id": 1, "result": {"steered": false}}
+← {"jsonrpc": "2.0", "method": "event", "params": {"v": 1, "type": "Token", "text": "I'll"}}
+…
+← {"jsonrpc": "2.0", "method": "event", "params": {"v": 1, "type": "TurnEnded", "outcome": "done"}}
+```
+
+- The first event is `Ready`: the protocol version, moka's version, the
+  server, model, effort, role and sandbox in use, the tools offered, and the
+  loaded conversation (`history`).
+- Every turn ends with `TurnEnded`: `outcome` is `done`, `failed` or
+  `stopped`. A failed turn does not end the process.
+- Nothing waits with a time limit: a `PermissionRequest` (with `"auto":
+  false`) waits for `approve` / `deny`, `Questions` waits for `answer`.
+- A turn can start without a prompt: a background command that ends while
+  nothing runs starts one, as in the interface.
+- An error response has `code` -32700 (not JSON), -32600 (not a request),
+  -32601 (unknown method), -32602 (bad params) or 1 (not possible now:
+  nothing to approve, nothing running).
+
+`--save` is written after every turn and when the process ends. Closing stdin
+stops the turn, kills its commands, saves and exits 0; SIGINT / SIGTERM do
+the same and exit 130 / 143. stdin must be a pipe: a file would end at once.

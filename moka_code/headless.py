@@ -288,16 +288,7 @@ async def _list(args, workspace: str) -> int:
     return 0 if found else 1
 
 
-# -- moka prompt ---------------------------------------------------------------
-
-def run_prompt(args) -> int:
-    workspace = os.getcwd()
-    _prepare(workspace)
-    try:
-        return asyncio.run(_prompt(args, workspace))
-    except KeyboardInterrupt:       # before the run's own handler is set
-        return 130
-
+# -- the conversation: setup, saving, closing ------------------------------------
 
 def _read_conversation(path: str):
     """``(role, history, title)`` of a conversation file; SetupError if it
@@ -313,130 +304,461 @@ def _read_conversation(path: str):
     return role, images.restore(history), sessions.read_title(path)
 
 
-async def _prompt(args, workspace: str) -> int:
-    from moka_code.harness import ask
-    from moka_code.harness.endpoint import get_endpoint
-    from moka_code.harness.harness import build_harness
+class Conversation:
+    """The harness of ``moka prompt`` / ``moka serve``, built from the flags,
+    and where it is saved (``--save``)."""
 
-    try:
+    def __init__(self, harness, ready, save: Optional[str], title: Optional[str]):
+        self.harness = harness
+        self.ready = ready          # the ``events.Ready`` sent first
+        self.save_path = save
+        self.title = title
+
+    @classmethod
+    async def open(cls, args, workspace: str, hidden_tools: frozenset) -> "Conversation":
+        """Resolve every choice (SetupError / RunError) and build the harness."""
+        from moka_code import __version__
+        from moka_code.harness import events
+        from moka_code.harness.endpoint import get_endpoint
+        from moka_code.harness.harness import build_harness
+
         loaded_role, history, title = (_read_conversation(args.load) if args.load
                                        else (None, None, None))
         role = resolve_role(args.role, loaded_role, args.load)
         sandbox, entry = resolve_sandbox(args.sandbox, args.no_sandbox, workspace, role)
         server, model = await resolve_model(args.server, args.model)
         effort = resolve_effort(server, model, args.effort)
-    except SetupError as exc:
-        _say(str(exc))
-        return 2
-    except RunError as exc:
-        _say(str(exc))
-        return 1
 
-    endpoint = get_endpoint(server, model)
-    endpoint.effort = effort
-    harness = build_harness(workspace, entry.to_spec() if entry else None, sandbox,
-                            history=history, role=role, endpoint=endpoint,
-                            hidden_tools=frozenset({ask.NAME}))
-    try:
+        endpoint = get_endpoint(server, model)
+        endpoint.effort = effort
+        harness = build_harness(workspace, entry.to_spec() if entry else None, sandbox,
+                                history=history, role=role, endpoint=endpoint,
+                                hidden_tools=hidden_tools)
         if harness.sandbox_problem:
-            _say(f"sandbox {sandbox}: {harness.sandbox_problem}")
-            return 2
-        code = await _run(harness, args.task, _Printer(args.output))
-        if not _save(harness, args, model, title):
-            code = code or 1
-        return code
-    finally:
-        await _close(harness)
+            await _close(harness)
+            raise SetupError(f"sandbox {sandbox}: {harness.sandbox_problem}")
+        # MCP tools join the tool map once their servers are connected.
+        await harness.ensure_mcp()
+        ready = events.Ready(protocol=PROTOCOL, moka=__version__, server=server, model=model,
+                             effort=effort, role=role.name, sandbox=sandbox,
+                             tools=sorted(harness.tools_map), history=list(harness.history))
+        return cls(harness, ready, args.save, title)
 
+    def save(self) -> bool:
+        """Write the conversation to ``--save`` (images embedded); without it
+        nothing is kept. False when it could not be written."""
+        from moka_code.harness import images, sessions
 
-async def _run(harness, task: str, printer: "_Printer") -> int:
-    """Run the turn, then the turns ended background commands start, until
-    none runs. Ctrl-C / SIGTERM stops it (130 / 143); the history stays valid."""
-    loop = asyncio.get_running_loop()
-    wake = asyncio.Event()
-    harness.on_background_done = wake.set
-    stopped: list[int] = []
+        if not self.save_path:
+            return True
+        harness = self.harness
+        try:
+            sessions.write(self.save_path, harness.role.name, images.embed(harness.history),
+                           harness.endpoint.selected_model, self.title)
+            return True
+        except (OSError, ValueError) as exc:
+            _say(f"could not save the conversation: {exc}")
+            return False
 
-    async def drive() -> bool:
-        ok = await _consume(harness, harness.chat(task), printer)
-        while ok:
-            wake.clear()
-            if harness.background_waiting():
-                ok = await _consume(harness, harness.resume(), printer)
-            elif harness.background_running():
-                await wake.wait()
-            else:
-                break
-        return ok
-
-    driver = asyncio.ensure_future(drive())
-
-    def stop(code: int) -> None:
-        if not stopped:
-            stopped.append(code)
-            driver.cancel()
-
-    signals = ((signal.SIGINT, 130), (signal.SIGTERM, 143))
-    for sig, code in signals:
-        loop.add_signal_handler(sig, stop, code)
-    try:
-        ok = await driver
-    except asyncio.CancelledError:
-        if not stopped:
-            raise
-        ok = False
-    finally:
-        for sig, _code in signals:
-            loop.remove_signal_handler(sig)
-        harness.kill_background()
-        printer.finish()
-    if stopped:
-        _say("stopped")
-        return stopped[0]
-    return 0 if ok else 1
-
-
-async def _consume(harness, stream, printer: "_Printer") -> bool:
-    """Print a turn's events, answering what would wait for a person; False
-    when the turn failed."""
-    from moka_code.harness import events
-
-    ok = True
-    async for event in stream:
-        printer.event(event)
-        if isinstance(event, events.PermissionRequest) and not event.auto:
-            harness.set_user_response(NO_APPROVER)
-        elif isinstance(event, events.Questions):
-            harness.answer_questions(None)
-        elif isinstance(event, events.Error):
-            ok = False
-    return ok
-
-
-def _save(harness, args, model: str, title: Optional[str]) -> bool:
-    """Write the conversation to ``--save`` (images embedded); without it
-    nothing is kept (no project session). False when it could not be written."""
-    from moka_code.harness import images, sessions
-
-    if not args.save:
-        return True
-    try:
-        sessions.write(args.save, harness.role.name, images.embed(harness.history), model, title)
-        return True
-    except (OSError, ValueError) as exc:
-        _say(f"could not save the conversation: {exc}")
-        return False
+    async def close(self) -> None:
+        await _close(self.harness)
 
 
 async def _close(harness) -> None:
     from moka_code import mcp
 
+    harness.kill_background()
     close = getattr(harness.transport, "close", None)
     if callable(close):
         close()
     if harness.endpoint is not None:
         await harness.endpoint.aclose()
     await mcp.close_all()
+
+
+#: Version of ``moka serve``'s protocol (``events.Ready.protocol``).
+PROTOCOL = 1
+
+#: SIGINT / SIGTERM and the exit code each gives.
+_SIGNALS = ((signal.SIGINT, 130), (signal.SIGTERM, 143))
+
+
+async def _until_signal(work) -> Optional[int]:
+    """Run ``work`` (a coroutine) until it ends or SIGINT / SIGTERM cancels
+    it; the signal's exit code, else None."""
+    loop = asyncio.get_running_loop()
+    task = asyncio.ensure_future(work)
+    got: list[int] = []
+
+    def stop(code: int) -> None:
+        if not got:
+            got.append(code)
+            task.cancel()
+
+    for sig, code in _SIGNALS:
+        loop.add_signal_handler(sig, stop, code)
+    try:
+        await task
+    except asyncio.CancelledError:
+        if not got:
+            raise
+    finally:
+        for sig, _code in _SIGNALS:
+            loop.remove_signal_handler(sig)
+    return got[0] if got else None
+
+
+# -- the driver: one conversation's turns ------------------------------------------
+
+class Driver:
+    """Runs one conversation's turns, one at a time (plans/serve.md): a queued
+    prompt, or the note of an ended background command. Every event goes to
+    ``emit``, then ``TurnEnded``; ``on_turn_end`` runs after each turn.
+
+    ``answers_itself`` (``moka prompt``): no one can answer, so a tool set to
+    ``ask`` is denied with ``NO_APPROVER`` and questions are dismissed.
+    Otherwise they wait for ``approve`` / ``deny`` / ``harness.answer_questions``.
+    """
+
+    def __init__(self, harness, emit, *, answers_itself: bool, on_turn_end=None):
+        self.harness = harness
+        self.emit = emit
+        self.answers_itself = answers_itself
+        self.on_turn_end = on_turn_end
+        self.queue: list[str] = []                  # prompts for the next turns
+        self.outcomes: list[str] = []               # of the turns run so far
+        self._turn: Optional[asyncio.Task] = None
+        self._steers: dict = {}                     # key -> text not joined yet
+        self._waiting: Optional[str] = None         # the call waiting for approval
+        self._wake = asyncio.Event()
+        harness.on_background_done = self._wake.set
+
+    # -- commands ------------------------------------------------------------
+
+    def prompt(self, text: str, key) -> bool:
+        """Start a turn with ``text``, or steer it into the running one (True)."""
+        if self._turn is not None:
+            self.harness.steer(text, key)
+            self._steers[key] = text
+            return True
+        self.queue.append(text)
+        self._wake.set()
+        return False
+
+    def stop(self) -> bool:
+        """Stop the running turn; False when none runs."""
+        if self._turn is None or self._turn.done():
+            return False
+        self._turn.cancel()
+        return True
+
+    def approve(self, call_id: str) -> bool:
+        return self._decide(call_id, "approve")
+
+    def deny(self, call_id: str, reason: str = "") -> bool:
+        reason = reason.strip()
+        # The harness reads a reply as yes / no / the user's reason to deny.
+        if reason.lower() in ("approve", "yes", "y", "allow", "deny", "no", "n"):
+            reason = f"denied: {reason}"
+        return self._decide(call_id, reason or "deny")
+
+    def _decide(self, call_id: str, reply: str) -> bool:
+        if self._waiting is None or self._waiting != call_id:
+            return False
+        self._waiting = None
+        self.harness.set_user_response(reply)
+        return True
+
+    # -- the loop --------------------------------------------------------------
+
+    async def run(self, until_idle: bool) -> None:
+        """Run turns as work comes. ``until_idle`` (``moka prompt``): return
+        once nothing is queued, waiting or running in the background, or after
+        a turn that did not finish."""
+        while True:
+            self._wake.clear()
+            if self.queue:
+                await self._run_turn(self.harness.chat(self.queue.pop(0)))
+            elif self.harness.background_waiting():
+                await self._run_turn(self.harness.resume())
+            elif until_idle and not self.harness.background_running():
+                return
+            else:
+                await self._wake.wait()
+                continue
+            if until_idle and self.outcomes[-1] != "done":
+                return
+
+    async def _run_turn(self, stream) -> None:
+        self._turn = asyncio.ensure_future(self._consume(stream))
+        outcome = "stopped"
+        try:
+            outcome = await self._turn
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise                               # the whole run stops
+        finally:
+            self._turn = None
+            self._waiting = None
+            # Steers the turn ended before taking are the next turns.
+            self.queue[:0] = list(self._steers.values())
+            self._steers.clear()
+            self.outcomes.append(outcome)
+            self.emit(_events().TurnEnded(outcome=outcome))
+            if self.on_turn_end is not None:
+                self.on_turn_end()
+
+    async def _consume(self, stream) -> str:
+        events = _events()
+        outcome = "done"
+        try:
+            async for event in stream:
+                self.emit(event)
+                if isinstance(event, events.PermissionRequest) and not event.auto:
+                    if self.answers_itself:
+                        self.harness.set_user_response(NO_APPROVER)
+                    else:
+                        self._waiting = event.id
+                elif isinstance(event, events.Questions) and self.answers_itself:
+                    self.harness.answer_questions(None)
+                elif isinstance(event, events.Steered):
+                    self._steers.pop(event.key, None)
+                elif isinstance(event, events.Error):
+                    outcome = "failed"
+        except Exception as exc:        # a harness bug must not kill the process
+            self.emit(events.Error(message=f"{type(exc).__name__}: {exc}"))
+            outcome = "failed"
+        return outcome
+
+
+def _events():
+    from moka_code.harness import events
+
+    return events
+
+
+# -- moka prompt ---------------------------------------------------------------
+
+def run_prompt(args) -> int:
+    workspace = os.getcwd()
+    _prepare(workspace)
+    try:
+        return asyncio.run(_prompt(args, workspace))
+    except KeyboardInterrupt:       # before the run's own handler is set
+        return 130
+
+
+async def _prompt(args, workspace: str) -> int:
+    from moka_code.harness import ask
+
+    try:
+        conversation = await Conversation.open(args, workspace, frozenset({ask.NAME}))
+    except SetupError as exc:
+        _say(str(exc))
+        return 2
+    except RunError as exc:
+        _say(str(exc))
+        return 1
+    try:
+        printer = _Printer(args.output)
+        printer.event(conversation.ready)
+        code = await drive_prompt(conversation.harness, args.task, printer,
+                                  on_turn_end=conversation.save)
+        if not conversation.save():
+            code = code or 1
+        return code
+    finally:
+        await conversation.close()
+
+
+async def drive_prompt(harness, task: str, printer: "_Printer", on_turn_end=None) -> int:
+    """Run ``task`` and the turns its background commands start; the exit
+    code (0 done, 1 failed, 130 / 143 stopped by a signal)."""
+    driver = Driver(harness, printer.event, answers_itself=True, on_turn_end=on_turn_end)
+    driver.queue.append(task)
+    try:
+        code = await _until_signal(driver.run(until_idle=True))
+    finally:
+        harness.kill_background()
+        printer.finish()
+    if code is not None:
+        _say("stopped")
+        return code
+    return 0 if driver.outcomes and driver.outcomes[-1] == "done" else 1
+
+
+# -- moka serve ----------------------------------------------------------------
+
+def run_serve(args) -> int:
+    workspace = os.getcwd()
+    _prepare(workspace)
+    try:
+        return asyncio.run(_serve(args, workspace))
+    except KeyboardInterrupt:
+        return 130
+
+
+async def _serve(args, workspace: str) -> int:
+    try:
+        conversation = await Conversation.open(args, workspace, frozenset())
+    except SetupError as exc:
+        _say(str(exc))
+        return 2
+    except RunError as exc:
+        _say(str(exc))
+        return 1
+    try:
+        reader = asyncio.StreamReader(limit=_MAX_LINE)
+        try:
+            await asyncio.get_running_loop().connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+        except ValueError:
+            # A file ends at once, and the end of input stops the conversation.
+            _say("stdin must be a pipe or a terminal: moka serve stops when its input ends")
+            return 2
+        code = await _until_signal(serve(conversation, reader, _write_stdout))
+        return code if conversation.save() else (code or 1)
+    finally:
+        await conversation.close()
+
+
+#: The longest command line read (images will come inline).
+_MAX_LINE = 64 * 1024 * 1024
+
+
+def _write_stdout(message: dict) -> None:
+    sys.stdout.write(json.dumps(message, ensure_ascii=False, default=str) + "\n")
+    sys.stdout.flush()
+
+
+async def serve(conversation: Conversation, reader, write) -> int:
+    """Answer commands from ``reader`` (JSON-RPC lines) and run their turns,
+    writing responses and events with ``write`` until the reader ends; 0."""
+    server = _Server(conversation, write)
+    write_event = server.event
+    driver = Driver(conversation.harness, write_event, answers_itself=False,
+                    on_turn_end=conversation.save)
+    server.driver = driver
+    write_event(conversation.ready)
+    turns = asyncio.ensure_future(driver.run(until_idle=False))
+    try:
+        while line := await reader.readline():
+            if line.strip():
+                server.handle(line)
+    finally:
+        turns.cancel()
+        try:
+            await turns
+        except asyncio.CancelledError:
+            pass
+    return 0
+
+
+class _Refused(Exception):
+    """The command is valid but cannot be done now (JSON-RPC error 1)."""
+
+
+class _BadParams(Exception):
+    """JSON-RPC error -32602."""
+
+
+class _Server:
+    """The JSON-RPC side of ``moka serve``: commands in, responses and events out."""
+
+    def __init__(self, conversation: Conversation, write):
+        self.harness = conversation.harness
+        self.write = write
+        self.driver: Optional[Driver] = None
+        self._steer_count = 0
+
+    def event(self, event) -> None:
+        self.write({"jsonrpc": "2.0", "method": "event", "params": _events().to_json(event)})
+
+    def _error(self, request_id, code: int, message: str) -> None:
+        self.write({"jsonrpc": "2.0", "id": request_id,
+                    "error": {"code": code, "message": message}})
+
+    def handle(self, line: bytes) -> None:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            return self._error(None, -32700, "not JSON")
+        if (not isinstance(message, dict) or message.get("jsonrpc") != "2.0"
+                or not isinstance(message.get("method"), str)):
+            request_id = message.get("id") if isinstance(message, dict) else None
+            return self._error(request_id, -32600, "not a JSON-RPC 2.0 request")
+        request_id = message.get("id")
+        reply = "id" in message                     # a notification gets none
+        method = getattr(self, f"_do_{message['method']}", None)
+        params = message.get("params", {})
+        if method is None:
+            return reply and self._error(request_id, -32601,
+                                         f"unknown method {message['method']!r}")
+        if not isinstance(params, dict):
+            return reply and self._error(request_id, -32602, "params must be an object")
+        try:
+            result = method(request_id, params)
+        except _BadParams as exc:
+            return reply and self._error(request_id, -32602, str(exc))
+        except _Refused as exc:
+            return reply and self._error(request_id, 1, str(exc))
+        if reply:
+            self.write({"jsonrpc": "2.0", "id": request_id, "result": result})
+
+    @staticmethod
+    def _text(params: dict, key: str, required: bool = True) -> str:
+        value = params.get(key, None if required else "")
+        if not isinstance(value, str) or (required and not value.strip()):
+            raise _BadParams(f"{key!r} must be a{' non-empty' if required else ''} string")
+        return value
+
+    def _do_prompt(self, request_id, params: dict) -> dict:
+        text = self._text(params, "text")
+        if request_id is None:
+            self._steer_count += 1
+            request_id = f"steer-{self._steer_count}"
+        return {"steered": self.driver.prompt(text, request_id)}
+
+    def _do_stop(self, request_id, params: dict) -> dict:
+        return {"stopped": self.driver.stop()}
+
+    def _do_approve(self, request_id, params: dict) -> dict:
+        call_id = self._text(params, "id")
+        if not self.driver.approve(call_id):
+            raise _Refused(f"no tool call {call_id!r} waits for approval")
+        return {}
+
+    def _do_deny(self, request_id, params: dict) -> dict:
+        call_id = self._text(params, "id")
+        if not self.driver.deny(call_id, self._text(params, "reason", required=False)):
+            raise _Refused(f"no tool call {call_id!r} waits for approval")
+        return {}
+
+    def _do_kill(self, request_id, params: dict) -> dict:
+        call_id = self._text(params, "id")
+        if not self.harness.cancel_tool(call_id):
+            raise _Refused(f"tool call {call_id!r} is not running")
+        return {}
+
+    def _do_answer(self, request_id, params: dict) -> dict:
+        events = _events()
+        raw = params.get("answers")
+        answers = None
+        if raw is not None:
+            if not isinstance(raw, dict):
+                raise _BadParams("'answers' must be an object or null")
+            answers = {}
+            for question_id, answer in raw.items():
+                if not isinstance(answer, dict):
+                    raise _BadParams(f"answer {question_id!r} must be an object")
+                choices, text = answer.get("choices", []), answer.get("text", "")
+                if (not isinstance(choices, list) or not all(isinstance(c, str) for c in choices)
+                        or not isinstance(text, str)):
+                    raise _BadParams(f"answer {question_id!r}: choices are strings, text a string")
+                answers[question_id] = events.Answer(choices=choices, text=text)
+        if not self.harness.answer_questions(answers):
+            raise _Refused("no question waits for an answer")
+        return {}
 
 
 # -- output --------------------------------------------------------------------

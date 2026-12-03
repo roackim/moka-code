@@ -63,6 +63,8 @@ The one harness→UI event protocol. A single union yielded by `Harness.chat()`:
 (interim tool stream chunks), `ToolResult` (`outcome` =
 completed/denied/error), `Usage`, `Error`, `Done`.
 The harness yields events; the UI renders them. There is no separate chunk/status type.
+`Ready` and `TurnEnded` are never yielded by the harness: `moka prompt` /
+`moka serve` send them (`headless.Driver`).
 `to_json(event)` is an event's JSON form (`{"v": SCHEMA_VERSION, "type": <class
 name>, <fields>}`), used by `moka prompt --print events`; `SCHEMA_VERSION` is
 raised only when a field is renamed or removed, or changes meaning.

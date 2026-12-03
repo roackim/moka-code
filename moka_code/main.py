@@ -17,7 +17,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("-r", "--resume", action="store_true",
                         help="pick a saved session of this project to resume")
     parser.add_argument("-V", "--version", action="version", version=f"moka {__version__}")
-    commands = parser.add_subparsers(dest="command", metavar="{list,prompt}")
+    commands = parser.add_subparsers(dest="command", metavar="{list,prompt,serve}")
 
     listing = commands.add_parser(
         "list", help="print what can be chosen (one name per line)",
@@ -34,22 +34,33 @@ def _parser() -> argparse.ArgumentParser:
         description="Run one turn without the TUI: the model's messages on stdout, "
                     "everything else on stderr.")
     prompt.add_argument("task", help="the message to send")
-    prompt.add_argument("--load", metavar="FILE",
-                        help="start from this conversation file (never written)")
-    prompt.add_argument("--save", metavar="FILE",
-                        help="write the conversation here after the run (may be --load's path)")
     prompt.add_argument("--print", dest="output", choices=["final", "all", "events"],
                         default="final",
                         help="final: the model's messages (default); all: also thinking "
                              "and tool calls; events: JSONL")
-    prompt.add_argument("--server", metavar="NAME")
-    prompt.add_argument("--model", metavar="ID")
-    prompt.add_argument("--effort", metavar="LEVEL")
-    prompt.add_argument("--role", metavar="NAME")
-    where = prompt.add_mutually_exclusive_group()
+    _add_conversation_flags(prompt)
+
+    serve = commands.add_parser(
+        "serve", help="run one conversation driven by JSON-RPC on stdin / stdout",
+        description="Run one conversation for another program: JSON-RPC commands on "
+                    "stdin, responses and events on stdout, until stdin closes.")
+    _add_conversation_flags(serve)
+    return parser
+
+
+def _add_conversation_flags(command: argparse.ArgumentParser) -> None:
+    """What ``moka prompt`` and ``moka serve`` run with."""
+    command.add_argument("--load", metavar="FILE",
+                         help="start from this conversation file (never written)")
+    command.add_argument("--save", metavar="FILE",
+                         help="write the conversation here after each turn (may be --load's path)")
+    command.add_argument("--server", metavar="NAME")
+    command.add_argument("--model", metavar="ID")
+    command.add_argument("--effort", metavar="LEVEL")
+    command.add_argument("--role", metavar="NAME")
+    where = command.add_mutually_exclusive_group()
     where.add_argument("--sandbox", metavar="NAME")
     where.add_argument("--no-sandbox", action="store_true", help="run tools on the host")
-    return parser
 
 
 def main():
@@ -67,6 +78,8 @@ def main():
 
         if args.command == "list":
             return headless.run_list(args)
+        if args.command == "serve":
+            return headless.run_serve(args)
         return headless.run_prompt(args)
 
     # A shell opened by moka's /terminal is marked; moka must not nest in it

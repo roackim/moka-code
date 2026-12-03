@@ -9,8 +9,9 @@ See [notes/architecture.md](../notes/architecture.md) for the full system overvi
 ## Files
 
 ### `main.py`
-Launcher and command line (`argparse`): `moka list …` and `moka prompt …` go to
-`headless.py`; bare `moka` runs `startup.prepare()`, builds the `Harness` via
+Launcher and command line (`argparse`): `moka list …`, `moka prompt …` and
+`moka serve …` go to `headless.py` (prompt and serve share their flags,
+`_add_conversation_flags`); bare `moka` runs `startup.prepare()`, builds the `Harness` via
 `get_harness()` (which activates the current project's sandbox, if any),
 applies the configured theme, and runs `chatTUI`. The TUI modules are imported
 only on that path.
@@ -21,21 +22,38 @@ role / sandbox / prompt seeding, config file sync, `reload_config()`. Returns
 the notes to show; load errors stay in `settings.config.load_errors`.
 
 ### `headless.py`
-`moka list` and `moka prompt` (`docs/headless.md`, `plans/headless.md`). No
-`ui/` import; stdout carries only the output, stderr `moka: …` lines. Exit 0
-ok, 1 run failed, 2 setup error (`SetupError`; `RunError` is 1).
+`moka list`, `moka prompt` and `moka serve` (`docs/headless.md`,
+`plans/headless.md`, `plans/serve.md`). No `ui/` import; stdout carries only
+the output, stderr `moka: …` lines. Exit 0 ok, 1 run failed, 2 setup error
+(`SetupError`; `RunError` is 1).
 - Choices: `resolve_model()` (flags, else `state.toml`; `--model` alone: the
   last server if it lists it, else the first that does), `resolve_effort()`
   (checked against the catalog's levels), `resolve_role()` (`--role`, the
   `--load` file's, `last_role`, `agent`), `resolve_sandbox()`. An unknown name
   from any source is a `SetupError` naming its source and the fixing flag,
   never a fallback; nothing is written to `state.toml` / `project.toml`.
-- `_run()` drives the turn: a `PermissionRequest` that would ask is denied
-  with `NO_APPROVER`, `Questions` dismissed (the `ask` tool is hidden via
-  `hidden_tools`), background commands waited for (`on_background_done` →
-  `resume()`), SIGINT / SIGTERM cancel the turn (exit 130 / 143) and the
-  conversation is still saved to `--save` (images embedded); without it
-  nothing is kept (never a project session).
+- `Conversation.open()` resolves the choices and builds the harness
+  (`build_harness`), connects MCP, and makes the `events.Ready` sent first;
+  `save()` writes `--save` (images embedded; without it nothing is kept, never
+  a project session); `close()` kills background commands, the sandbox, the
+  endpoint and MCP.
+- `Driver` — the one turn loop of prompt and serve: runs a queued prompt or
+  a waiting background note (`resume()`), one turn at a time, sends every
+  event to `emit` then `events.TurnEnded` (`done` / `failed` / `stopped`),
+  calls `on_turn_end` (save). `prompt()` steers into a running turn; steers it
+  ends without taking become the next turns. `stop()`, `approve()`, `deny()`.
+  `answers_itself` (prompt): a `PermissionRequest` that would ask is denied
+  with `NO_APPROVER`, `Questions` dismissed (the `ask` tool is also hidden
+  via `hidden_tools`). `run(until_idle=True)` (prompt) returns when nothing is
+  queued, waiting or running in the background, or after a failed turn.
+- `_until_signal()` — SIGINT / SIGTERM cancel the run (exit 130 / 143); the
+  history stays valid and is still saved.
+- `drive_prompt()` — `moka prompt`'s turn: the task, then the turns its
+  background commands start; exit code.
+- `serve()` / `_Server` — `moka serve`: JSON-RPC lines from a reader
+  (stdin, a pipe), `_do_<method>` per command (`prompt`, `stop`, `approve`,
+  `deny`, `answer`, `kill`), events as `{"method": "event"}` notifications;
+  stdin's end stops the turn and returns.
 - `_Printer` writes `--print final | all | events`; `call_line()` /
   `result_text()` format tool blocks for `all`, `events.to_json()` for
   `events`.

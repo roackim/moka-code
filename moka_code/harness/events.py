@@ -213,10 +213,34 @@ class Done:
     """The generation stream has finished."""
 
 
+@dataclass
+class Ready:
+    """``moka serve`` / ``moka prompt`` start (never yielded by the harness):
+    what the conversation runs with, and its loaded ``history`` (``[]``
+    when it starts empty). ``sandbox`` is None on the host."""
+    protocol: int
+    moka: str
+    server: str
+    model: str
+    effort: Optional[str]
+    role: str
+    sandbox: Optional[str]
+    tools: list
+    history: list
+
+
+@dataclass
+class TurnEnded:
+    """A turn ended (``moka serve`` / ``moka prompt``, never yielded by the
+    harness): ``outcome`` is ``"done"``, ``"failed"`` or ``"stopped"``. Sent
+    on every path, unlike ``Done`` (a failed turn ends with ``Error``)."""
+    outcome: str
+
+
 Event = Union[
     Start, Steered, BackgroundDone, Token, Reasoning, ToolCallDraft, ToolCall, PermissionRequest,
     Questions, ToolStarted, ToolOutput, ToolResult, Usage, Error, Notice,
-    CompactionStarted, CompactionText, Compacted, CompactionFailed, Done
+    CompactionStarted, CompactionText, Compacted, CompactionFailed, Done, Ready, TurnEnded
 ]
 
 

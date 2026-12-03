@@ -12,9 +12,8 @@ Two phases, each useful on its own:
 1. `moka list` — show what can be chosen (models, efforts, roles, sandboxes).
 2. `moka prompt` — run one turn headless and exit.
 
-A long-lived `moka serve` (JSONL over stdio, several conversations, approvals
-answered by the driver) is a possible phase 3 for a GUI; not designed here.
-Phases 1–2 should not block it (see "Shared groundwork").
+Phase 3, `moka serve` (one conversation per process, commands on stdin,
+approvals answered by the driver), is designed in [serve.md](serve.md).
 
 ---
 
