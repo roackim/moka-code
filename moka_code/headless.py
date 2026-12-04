@@ -453,20 +453,16 @@ class Driver:
         return True
 
     def approve(self, call_id: str) -> bool:
-        return self._decide(call_id, "approve")
+        return self._decide(call_id, True)
 
     def deny(self, call_id: str, reason: str = "") -> bool:
-        reason = reason.strip()
-        # The harness reads a reply as yes / no / the user's reason to deny.
-        if reason.lower() in ("approve", "yes", "y", "allow", "deny", "no", "n"):
-            reason = f"denied: {reason}"
-        return self._decide(call_id, reason or "deny")
+        return self._decide(call_id, False, reason.strip())
 
-    def _decide(self, call_id: str, reply: str) -> bool:
+    def _decide(self, call_id: str, allowed: bool, message: str = "") -> bool:
         if self._waiting is None or self._waiting != call_id:
             return False
         self._waiting = None
-        self.harness.set_user_response(reply)
+        self.harness.set_user_response(allowed, message)
         return True
 
     # -- the loop --------------------------------------------------------------
@@ -516,7 +512,7 @@ class Driver:
                 self.emit(event)
                 if isinstance(event, events.PermissionRequest) and not event.auto:
                     if self.answers_itself:
-                        self.harness.set_user_response(NO_APPROVER)
+                        self.harness.set_user_response(False, NO_APPROVER)
                     else:
                         self._waiting = event.id
                 elif isinstance(event, events.Questions) and self.answers_itself:
