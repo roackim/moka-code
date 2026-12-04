@@ -8,9 +8,9 @@ same flags, choices, errors and event JSON (see [headless.md](headless.md)),
 with commands read from stdin until it closes.
 
 moka never knows who drives it. Several conversations = several processes;
-the driver multiplexes, numbers events (`seq`), tags them (session, host) and
-keeps its own log. The conversation file (`--save`) is the model's context;
-the driver's log is its timeline. Neither rebuilds the other.
+the driver multiplexes, numbers events (`seq`) and tags them (session, host).
+The conversation file (`--save`) is the only record: the driver keeps no log
+of its own and draws a past conversation from that file.
 
 ---
 
@@ -55,6 +55,7 @@ logs and notices go to stderr.
 | `approve` | `id` (tool call id) | Approves the waiting `PermissionRequest`. Error 1 if that call does not wait. |
 | `deny` | `id`, optional `reason` | Denies it; the reason reaches the model. |
 | `kill` | `id` | Kills one running tool call or background command; the turn carries on. Error 1 if not running. |
+| `files` | — | The files and folders the TUI's `@` picker lists (`Harness.list_files_and_folders`, bounded by the context settings). Result: `{"files": [...]}`. Answered during a turn too. |
 
 No timeout on `approve` / `answer`: the turn waits for the driver.
 

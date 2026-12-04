@@ -241,6 +241,23 @@ def test_eof_during_a_turn_stops_it_and_ends_with_0(tmp_path):
     assert [e["outcome"] for e in client.events("TurnEnded")] == ["stopped"]
 
 
+def test_files_lists_what_the_at_picker_shows(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("")
+    conversation, _ = _conversation(tmp_path, {}, [Chunk(text="x")])
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "files")
+        reply = await client.reply(1)
+        await client.close()
+        return reply
+
+    files = asyncio.run(scenario())["result"]["files"]
+    assert files == conversation.harness.list_files_and_folders()
+    assert any(f.endswith("app.py") for f in files)
+
+
 def test_protocol_errors(tmp_path):
     conversation, _ = _conversation(tmp_path, {}, [Chunk(text="x")])
 

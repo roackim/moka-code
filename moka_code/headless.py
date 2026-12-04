@@ -730,6 +730,10 @@ class _Server:
             raise _Refused(f"no tool call {call_id!r} waits for approval")
         return {}
 
+    def _do_files(self, request_id, params: dict) -> dict:
+        """What the TUI's ``@`` picker lists, bounded by the context settings."""
+        return {"files": self.harness.list_files_and_folders()}
+
     def _do_kill(self, request_id, params: dict) -> dict:
         call_id = self._text(params, "id")
         if not self.harness.cancel_tool(call_id):
