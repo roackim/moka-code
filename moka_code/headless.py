@@ -430,6 +430,7 @@ class Driver:
         self._turn: Optional[asyncio.Task] = None
         self._steers: dict = {}                     # key -> text not joined yet
         self._waiting: Optional[str] = None         # the call waiting for approval
+        self._resume = False                        # a ``resume`` asked for
         self._wake = asyncio.Event()
         harness.on_background_done = self._wake.set
 
@@ -444,6 +445,20 @@ class Driver:
         self.queue.append(text)
         self._wake.set()
         return False
+
+    @property
+    def busy(self) -> bool:
+        """A turn runs, or one is about to start."""
+        return self._turn is not None or bool(self.queue) or self._resume
+
+    def resume(self) -> bool:
+        """Run a turn that carries on from the history as it is (its unanswered
+        calls again, then the loop); False when a turn runs or is due."""
+        if self.busy:
+            return False
+        self._resume = True
+        self._wake.set()
+        return True
 
     def stop(self) -> bool:
         """Stop the running turn; False when none runs."""
@@ -475,6 +490,9 @@ class Driver:
             self._wake.clear()
             if self.queue:
                 await self._run_turn(self.harness.chat(self.queue.pop(0)))
+            elif self._resume:
+                self._resume = False
+                await self._run_turn(self.harness.resume())
             elif self.harness.background_waiting():
                 await self._run_turn(self.harness.resume())
             elif until_idle and not self.harness.background_running():
@@ -662,6 +680,7 @@ class _Server:
     """The JSON-RPC side of ``moka serve``: commands in, responses and events out."""
 
     def __init__(self, conversation: Conversation, write):
+        self.conversation = conversation
         self.harness = conversation.harness
         self.write = write
         self.driver: Optional[Driver] = None
@@ -728,6 +747,33 @@ class _Server:
         call_id = self._text(params, "id")
         if not self.driver.deny(call_id, self._text(params, "reason", required=False)):
             raise _Refused(f"no tool call {call_id!r} waits for approval")
+        return {}
+
+    def _do_rewind(self, request_id, params: dict) -> dict:
+        """Cut the history back, between turns: from the entry ``id`` on (to
+        send an edited message in its place), or from the result of the tool
+        call ``call`` on (to run that call again with ``resume``). Saved at once."""
+        if self.driver.busy:
+            raise _Refused("the history changes between turns")
+        if "call" in params:
+            call_id = self._text(params, "call")
+            entry = next((e for e in self.harness.history
+                          if e.get("role") == "tool" and e.get("tool_call_id") == call_id), None)
+            if entry is None:
+                raise _Refused(f"no result of tool call {call_id!r}")
+            entry_id = entry["id"]
+        else:
+            entry_id = self._text(params, "id")
+        if not self.harness.truncate_history(entry_id):
+            raise _Refused(f"no entry {entry_id!r}")
+        self.conversation.save()
+        return {}
+
+    def _do_resume(self, request_id, params: dict) -> dict:
+        """Start a turn that carries on from the history as it is: its
+        unanswered tool calls run again (an ``ask`` asks again), then the loop."""
+        if not self.driver.resume():
+            raise _Refused("a turn runs")
         return {}
 
     def _do_files(self, request_id, params: dict) -> dict:

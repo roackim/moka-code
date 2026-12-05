@@ -241,6 +241,70 @@ def test_eof_during_a_turn_stops_it_and_ends_with_0(tmp_path):
     assert [e["outcome"] for e in client.events("TurnEnded")] == ["stopped"]
 
 
+def test_rewind_cuts_from_a_message_and_saves(tmp_path):
+    """Editing a sent message: the history from it on goes (saved at once);
+    the edited text is then sent as any prompt."""
+    save = tmp_path / "run.json"
+    conversation, requests = _conversation(tmp_path, {}, [Chunk(text="one"), Chunk(text="two"),
+                                                          Chunk(text="edited")], save=str(save))
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="first")
+        await client.turns(1)
+        client.send(2, "prompt", text="second")
+        await client.turns(2)
+        second = [e for e in conversation.harness.history if e.get("content") == "second"][0]
+        client.send(3, "rewind", id=second["id"])
+        assert (await client.reply(3))["result"] == {}
+        saved = [e.get("content") for e in json.loads(save.read_text())["history"]]
+        assert "second" not in saved and saved[-1] == "one"
+        client.send(4, "rewind", id="nope")
+        assert (await client.reply(4))["error"]["code"] == 1
+        client.send(5, "prompt", text="second, edited")
+        await client.turns(3)
+        await client.close()
+
+    asyncio.run(scenario())
+    contents = [e.get("content") for e in conversation.harness.history]
+    assert contents[-2:] == ["second, edited", "edited"] and "second" not in contents
+    assert [m["content"] for m in requests[-1] if m["role"] == "user"][-1] == "second, edited"
+
+
+def test_rewind_to_a_call_then_resume_asks_again(tmp_path):
+    """Redoing a form: the ask's answer and what followed go; ``resume``
+    runs the ask again, and the new answer carries the turn on."""
+    conversation, _ = _conversation(tmp_path, {"ask": "yes"}, [
+        _calls(("q1", "ask", {"question": "Which?", "options": ["a", "b"]})),
+        Chunk(text="took it"), Chunk(text="took it again")])
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="go")
+        await wait_until(lambda: client.events("Questions"))
+        [question] = client.events("Questions")[0]["items"]
+        client.send(2, "answer", answers={question["id"]: {"choices": ["a"]}})
+        await client.turns(1)
+        client.send(3, "resume")
+        await client.turns(2)                       # nothing pending: an empty turn
+        client.send(4, "rewind", call="q1")
+        assert (await client.reply(4))["result"] == {}
+        assert not [e for e in conversation.harness.history if e.get("role") == "tool"]
+        client.send(5, "resume")
+        assert (await client.reply(5))["result"] == {}
+        await wait_until(lambda: len(client.events("Questions")) == 2)
+        client.send(6, "rewind", call="q1")
+        assert (await client.reply(6))["error"]["code"] == 1   # a turn runs
+        [question] = client.events("Questions")[1]["items"]
+        client.send(7, "answer", answers={question["id"]: {"choices": ["b"]}})
+        await client.turns(3)
+        await client.close()
+
+    asyncio.run(scenario())
+    [tool] = [m for m in conversation.harness.history if m.get("role") == "tool"]
+    assert "b" in tool["content"] and conversation.harness.history[-1]["content"] == "took it again"
+
+
 def test_files_lists_what_the_at_picker_shows(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("")

@@ -55,6 +55,8 @@ logs and notices go to stderr.
 | `approve` | `id` (tool call id) | Approves the waiting `PermissionRequest`. Error 1 if that call does not wait. |
 | `deny` | `id`, optional `reason` | Denies it; the reason reaches the model. |
 | `kill` | `id` | Kills one running tool call or background command; the turn carries on. Error 1 if not running. |
+| `rewind` | `id` (history entry), or `call` (tool call id) | Between turns: cuts the history from entry `id` on (an edited message is then sent with `prompt`), or from the result of tool call `call` on (run it again with `resume`). A compaction still in effect keeps its marker. Saved at once. Error 1 while a turn runs or when there is no such entry. |
+| `resume` | — | Starts a turn that carries on from the history as it is: its unanswered tool calls run again (an `ask` asks again, a tool set to `ask` waits for approval again), then the loop. Error 1 while a turn runs. |
 | `files` | — | The files and folders the TUI's `@` picker lists (`Harness.list_files_and_folders`, bounded by the context settings). Result: `{"files": [...]}`. Answered during a turn too. |
 
 No timeout on `approve` / `answer`: the turn waits for the driver.
