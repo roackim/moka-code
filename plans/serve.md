@@ -49,7 +49,7 @@ logs and notices go to stderr.
 
 | Method | Params | Does |
 |---|---|---|
-| `prompt` | `text` | Starts a turn; while one runs, steers into it (joins at the next tool boundary). Result: `{"steered": bool}`. A steer the turn ends before taking becomes the next turn. |
+| `prompt` | `text`, optional `images`: `[{n, data (base64), name?}]` | Images are stored as a TUI paste (within `context.max_image_mb`) and attached when their `[image #n]` marker is in the text. Starts a turn; while one runs, steers into it (joins at the next tool boundary). Result: `{"steered": bool}`. A steer the turn ends before taking becomes the next turn. |
 | `stop` | — | Stops the running turn (as Ctrl-C in the TUI). Result: `{"stopped": bool}`. |
 | `answer` | `answers`: `{question id: {"choices": [...], "text": "…"}}`, or `null` to dismiss | Answers the waiting `Questions` (the `ask` tool). Error 1 if none waits. |
 | `approve` | `id` (tool call id) | Approves the waiting `PermissionRequest`. Error 1 if that call does not wait. |

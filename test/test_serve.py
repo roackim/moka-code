@@ -305,6 +305,45 @@ def test_rewind_to_a_call_then_resume_asks_again(tmp_path):
     assert "b" in tool["content"] and conversation.harness.history[-1]["content"] == "took it again"
 
 
+def test_a_prompt_attaches_images_by_their_markers(tmp_path, monkeypatch):
+    """Images come as base64 with their marker number, stored as a paste is;
+    those whose ``[image #n]`` is in the text go with the message."""
+    import base64
+    import struct
+    import zlib
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    def png(width, height):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        pixels = zlib.compress(b"".join(b"\0" + b"\0\0\0" * width for _ in range(height)))
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+
+    conversation, requests = _conversation(tmp_path, {}, [Chunk(text="I see it")])
+    one, two = (base64.b64encode(png(w, 2)).decode() for w in (3, 5))
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="x", images=[{"n": 1, "data": "%%%"}])
+        assert (await client.reply(1))["error"]["code"] == -32602
+        client.send(2, "prompt", text="x", images=[{"n": 1, "data": base64.b64encode(b"text").decode()}])
+        assert "not a PNG" in (await client.reply(2))["error"]["message"]
+        client.send(3, "prompt", text="look [image #2]",
+                    images=[{"n": 1, "data": one}, {"n": 2, "data": two, "name": "shot.png"}])
+        assert (await client.reply(3))["result"] == {"steered": False}
+        await client.turns(1)
+        await client.close()
+
+    asyncio.run(scenario())
+    [user] = [e for e in conversation.harness.history if e.get("role") == "user"]
+    assert [(i["n"], i["name"], i["width"]) for i in user["images"]] == [(2, "shot.png", 5)]
+    sent = requests[-1][-1]["content"]
+    assert sent[0] == {"type": "text", "text": "look [image #2]"}
+    assert sent[1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
 def test_files_lists_what_the_at_picker_shows(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("")

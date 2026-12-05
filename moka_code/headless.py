@@ -425,10 +425,10 @@ class Driver:
         self.emit = emit
         self.answers_itself = answers_itself
         self.on_turn_end = on_turn_end
-        self.queue: list[str] = []                  # prompts for the next turns
+        self.queue: list = []                       # prompts for the next turns: (text, images)
         self.outcomes: list[str] = []               # of the turns run so far
         self._turn: Optional[asyncio.Task] = None
-        self._steers: dict = {}                     # key -> text not joined yet
+        self._steers: dict = {}                     # key -> (text, images) not joined yet
         self._waiting: Optional[str] = None         # the call waiting for approval
         self._resume = False                        # a ``resume`` asked for
         self._wake = asyncio.Event()
@@ -436,13 +436,15 @@ class Driver:
 
     # -- commands ------------------------------------------------------------
 
-    def prompt(self, text: str, key) -> bool:
-        """Start a turn with ``text``, or steer it into the running one (True)."""
+    def prompt(self, text: str, key, images: Optional[list] = None) -> bool:
+        """Start a turn with ``text`` (and its attached ``images``, references
+        from ``images.store``), or steer it into the running one (True)."""
+        images = list(images or [])
         if self._turn is not None:
-            self.harness.steer(text, key)
-            self._steers[key] = text
+            self.harness.steer(text, key, images)
+            self._steers[key] = (text, images)
             return True
-        self.queue.append(text)
+        self.queue.append((text, images))
         self._wake.set()
         return False
 
@@ -489,7 +491,8 @@ class Driver:
         while True:
             self._wake.clear()
             if self.queue:
-                await self._run_turn(self.harness.chat(self.queue.pop(0)))
+                text, images = self.queue.pop(0)
+                await self._run_turn(self.harness.chat(text, images or None))
             elif self._resume:
                 self._resume = False
                 await self._run_turn(self.harness.resume())
@@ -589,7 +592,7 @@ async def drive_prompt(harness, task: str, printer: "_Printer", on_turn_end=None
     """Run ``task`` and the turns its background commands start; the exit
     code (0 done, 1 failed, 130 / 143 stopped by a signal)."""
     driver = Driver(harness, printer.event, answers_itself=True, on_turn_end=on_turn_end)
-    driver.queue.append(task)
+    driver.queue.append((task, []))
     try:
         code = await _until_signal(driver.run(until_idle=True))
     finally:
@@ -729,10 +732,39 @@ class _Server:
 
     def _do_prompt(self, request_id, params: dict) -> dict:
         text = self._text(params, "text")
+        attached = self._images(params.get("images"), text)
         if request_id is None:
             self._steer_count += 1
             request_id = f"steer-{self._steer_count}"
-        return {"steered": self.driver.prompt(text, request_id)}
+        return {"steered": self.driver.prompt(text, request_id, attached)}
+
+    @staticmethod
+    def _images(raw, text: str) -> list:
+        """``images``: ``[{"n": int, "data": base64, "name"?: str}]``, each
+        stored as a paste is (``images.store``, within ``context.max_image_mb``)
+        and attached when its ``[image #n]`` marker is in the text, as the TUI's."""
+        import base64
+        import binascii
+        from moka_code.harness import images
+
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise _BadParams("'images' must be a list")
+        pasted = {}
+        for item in raw:
+            if (not isinstance(item, dict) or not isinstance(item.get("n"), int)
+                    or not isinstance(item.get("data"), str)):
+                raise _BadParams('an image is {"n": int, "data": base64}')
+            name = item.get("name") if isinstance(item.get("name"), str) else "image"
+            try:
+                data = base64.b64decode(item["data"], validate=True)
+                pasted[item["n"]] = images.store(data, images.max_bytes(), name)
+            except binascii.Error:
+                raise _BadParams(f"image {item['n']}: not base64")
+            except images.ImageError as exc:
+                raise _BadParams(f"image {item['n']}: {exc}")
+        return images.collect(text, pasted)
 
     def _do_stop(self, request_id, params: dict) -> dict:
         return {"stopped": self.driver.stop()}
