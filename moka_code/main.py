@@ -17,7 +17,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("-r", "--resume", action="store_true",
                         help="pick a saved session of this project to resume")
     parser.add_argument("-V", "--version", action="version", version=f"moka {__version__}")
-    commands = parser.add_subparsers(dest="command", metavar="{list,prompt,serve}")
+    commands = parser.add_subparsers(dest="command", metavar="{list,prompt,serve,check}")
 
     listing = commands.add_parser(
         "list", help="print what can be chosen (one name per line)",
@@ -45,6 +45,14 @@ def _parser() -> argparse.ArgumentParser:
         description="Run one conversation for another program: JSON-RPC commands on "
                     "stdin, responses and events on stdout, until stdin closes.")
     _add_conversation_flags(serve)
+
+    check = commands.add_parser(
+        "check", help="report every config problem and exit",
+        description="Prepare the config like every moka command (missing defaults "
+                    "created, files synced), then print one line per problem. "
+                    "Exit 0: none, 1: some, 2: setup error.")
+    check.add_argument("--json", action="store_true",
+                       help='one JSON object: {"ok", "notes", "problems": [{"file", "message"}]}')
     return parser
 
 
@@ -80,6 +88,8 @@ def main():
             return headless.run_list(args)
         if args.command == "serve":
             return headless.run_serve(args)
+        if args.command == "check":
+            return headless.run_check(args)
         return headless.run_prompt(args)
 
     # A shell opened by moka's /terminal is marked; moka must not nest in it

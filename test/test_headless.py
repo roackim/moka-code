@@ -250,3 +250,38 @@ def test_list_roles_prints_one_name_per_line(cli, capsys):
 def test_call_line_shows_the_main_argument():
     assert headless.call_line("read", '{"path": "a.py"}') == "[read] a.py"
     assert headless.call_line("x__y", '{"q": 1}') == '[x__y] {"q":1}'
+
+
+def test_check_reports_each_problem_with_its_file(tmp_path):
+    """``moka check`` in its own config folder: a fresh one is created and
+    clean; each broken file is named relative to it."""
+    import subprocess
+    import sys
+
+    config = tmp_path / "config"
+    env = {**os.environ, "MOKA_CONFIG_DIR": str(config)}
+    env.pop("NOPE_KEY", None)
+
+    def check(*flags):
+        done = subprocess.run([sys.executable, "-m", "moka_code.main", "check", *flags],
+                              cwd=tmp_path, env=env, capture_output=True, text=True)
+        return done.returncode, done.stdout
+
+    code, out = check("--json")
+    assert (code, json.loads(out)["ok"]) == (0, True)
+    assert (config / "roles").is_dir()
+
+    (config / "servers.toml").write_text('[servers.openrouter]\napi_key = "$NOPE_KEY"\n')
+    (config / "roles" / "bad.toml").write_text("[tools]\nread = \"maybe\"\n")
+    (config / "sandboxes" / "odd.toml").write_text('type = "zz"\n')
+    (config / "ui.toml").write_text("nope = 1\n")
+    code, out = check("--json")
+    report = json.loads(out)
+    assert code == 1 and report["ok"] is False
+    files = {p["file"] for p in report["problems"]}
+    assert files == {"ui.toml", "servers.toml", "roles/bad.toml", "sandboxes/odd.toml"}
+    assert {"file": "servers.toml",
+            "message": "[servers.openrouter].api_key: $NOPE_KEY is not set"} in report["problems"]
+
+    code, out = check()
+    assert code == 1 and "servers.toml: [servers.openrouter].api_key: $NOPE_KEY is not set" in out

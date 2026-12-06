@@ -9,8 +9,8 @@ See [notes/architecture.md](../notes/architecture.md) for the full system overvi
 ## Files
 
 ### `main.py`
-Launcher and command line (`argparse`): `moka list …`, `moka prompt …` and
-`moka serve …` go to `headless.py` (prompt and serve share their flags,
+Launcher and command line (`argparse`): `moka list …`, `moka prompt …`,
+`moka serve …` and `moka check` go to `headless.py` (prompt and serve share their flags,
 `_add_conversation_flags`); bare `moka` runs `startup.prepare()`, builds the `Harness` via
 `get_harness()` (which activates the current project's sandbox, if any),
 applies the configured theme, and runs `chatTUI`. The TUI modules are imported
@@ -54,6 +54,11 @@ the output, stderr `moka: …` lines. Exit 0 ok, 1 run failed, 2 setup error
   (stdin, a pipe), `_do_<method>` per command (`prompt`, `stop`, `approve`,
   `deny`, `answer`, `kill`), events as `{"method": "event"}` notifications;
   stdin's end stops the turn and returns.
+- `run_check()` / `config_problems()` — `moka check [--json]`: `prepare()`,
+  then every problem as `{file, message}` (`file` relative to the config
+  folder, or null): `load_errors`, `validate_roles()`, `validate_sandboxes()`,
+  unset `api_key = "$NAME"` variables. `--json`: `{"ok", "notes", "problems"}`;
+  else one line per problem on stdout. Exit 0 none, 1 some, 2 setup error.
 - `_Printer` writes `--print final | all | events`; `call_line()` /
   `result_text()` format tool blocks for `all`, `events.to_json()` for
   `events`.

@@ -194,7 +194,7 @@ def _read_role_file(path: Path) -> dict[str, Any]:
     try:
         return toml.load(path)
     except (toml.TomlDecodeError, OSError) as exc:
-        raise ValueError(f"{path.name}: {exc}") from exc
+        raise ValueError(f"roles/{path.name}: {exc}") from exc
 
 
 #: Top-level scalar keys of a role file (everything else is a tool table or a

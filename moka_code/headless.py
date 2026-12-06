@@ -288,6 +288,73 @@ async def _list(args, workspace: str) -> int:
     return 0 if found else 1
 
 
+# -- moka check --------------------------------------------------------------
+
+_FILE_PREFIX = re.compile(r"^((?:[\w.-]+/)*[\w.-]+\.toml): ")
+_SANDBOX_PREFIX = re.compile(r"^(global|local) sandbox '([^']+)': ")
+
+
+def config_problems(workspace: str) -> list[dict]:
+    """Every config problem as ``{"file", "message"}``: ``file`` relative to
+    the config folder (absolute outside it), None when no file is to blame."""
+    from moka_code import projects, settings
+    from moka_code.harness import roles
+    from moka_code.harness.endpoint import env_ref
+
+    root = settings.get_config_dir()
+
+    def relative(path) -> str:
+        try:
+            return path.relative_to(root).as_posix()
+        except ValueError:
+            return str(path)
+
+    meta = projects.project_file(workspace)
+    meta_prefix = f"{meta.parent.name}/{meta.name}: "
+
+    def problem(error: str) -> dict:
+        if error.startswith(meta_prefix):
+            return {"file": relative(meta), "message": error[len(meta_prefix):]}
+        if match := _SANDBOX_PREFIX.match(error):
+            path = projects.scope_dir(match[1], workspace) / f"{match[2]}.toml"
+            return {"file": relative(path), "message": error[match.end():]}
+        if match := _FILE_PREFIX.match(error):
+            return {"file": match[1], "message": error[match.end():]}
+        return {"file": None, "message": error}
+
+    errors = (settings.config.load_errors + roles.validate_roles()
+              + projects.validate_sandboxes(workspace))
+    problems = [problem(error) for error in errors]
+    for name, table in settings.config.servers.items():
+        key_env = env_ref(table.get("api_key"))
+        if key_env and not os.getenv(key_env):
+            problems.append({"file": settings.CONFIG_FILES["servers"],
+                             "message": f"[servers.{name}].api_key: ${key_env} is not set"})
+    return problems
+
+
+def run_check(args) -> int:
+    from moka_code import startup
+
+    workspace = os.getcwd()
+    try:
+        notes = startup.prepare(workspace)
+        problems = config_problems(workspace)
+    except KeyboardInterrupt:
+        return 130
+    except OSError as exc:
+        _say(str(exc))
+        return 2
+    if args.json:
+        print(json.dumps({"ok": not problems, "notes": notes, "problems": problems}))
+    else:
+        for note in notes:
+            _say(note)
+        for p in problems:
+            print(f"{p['file']}: {p['message']}" if p["file"] else p["message"])
+    return 1 if problems else 0
+
+
 # -- the conversation: setup, saving, closing ------------------------------------
 
 def _read_conversation(path: str):
