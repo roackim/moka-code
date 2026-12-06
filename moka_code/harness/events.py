@@ -92,7 +92,9 @@ class ToolResult:
     ``"unknown"`` (a session saved before outcomes were stored; replayed only).
     ``answer``: an ``ask`` call's answer, when the user gave one. ``rule``: the
     deny rule that blocked the call; ``message``: what the user wrote when
-    allowing or denying it.
+    allowing or denying it. ``image``: the image the call gave the model (a
+    ``read`` of an image file), as referenced in history (``images``); live
+    only.
     """
     id: str
     name: str
@@ -101,6 +103,7 @@ class ToolResult:
     answer: Optional["Answer"] = None
     rule: str = ""
     message: str = ""
+    image: Optional[dict] = None
 
 
 @dataclass

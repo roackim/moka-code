@@ -73,6 +73,9 @@ driver loop shared with `moka prompt`:
   `stopped`. The harness's own `Done` is not sent on every path (a failed
   turn ends with `Error`), so this is the event a driver waits for.
 
+A `ToolResult` with an `image` (a `read` of an image file) carries its
+bytes too, as `image.data` (base64): the driver may run elsewhere.
+
 A turn can start without a `prompt`: a background command that ends while
 idle starts one (its `BackgroundDone` comes first), as in the TUI.
 

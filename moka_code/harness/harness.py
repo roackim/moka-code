@@ -1466,6 +1466,7 @@ class Harness:
                     continue
                 result = task.result()
 
+                image = None
                 if isinstance(result, dict) and "image" in result:
                     result, image = self._take_tool_image(result["image"])
                     if image is not None:
@@ -1478,8 +1479,10 @@ class Harness:
                 self.debug_stream.log("TOOL_RESULT", {"call_id": tool_call_id, "result": result})
 
                 # Bound what the model sees; the UI event keeps the full output.
-                yield self._answer_call(tool_call_id, tool_name, "completed", elide(result),
-                                        output=result, diff=diff, message=message)
+                answered = self._answer_call(tool_call_id, tool_name, "completed", elide(result),
+                                             output=result, diff=diff, message=message)
+                answered.image = image
+                yield answered
 
             except Exception as e:
                 # STEP 4: Error

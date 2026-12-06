@@ -344,6 +344,31 @@ def test_a_prompt_attaches_images_by_their_markers(tmp_path, monkeypatch):
     assert sent[1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
+def test_an_image_a_call_reads_comes_with_its_result(tmp_path, monkeypatch):
+    """A ``read`` of an image file: its result event carries the image, with
+    its bytes (the driver may be elsewhere)."""
+    import base64
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    gif = b"GIF89a\x02\x00\x03\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x02\x00\x03\x00\x00\x02\x02D\x01\x00;"
+    (tmp_path / "dot.gif").write_bytes(gif)
+    conversation, _ = _conversation(tmp_path, {"read": "yes"}, [
+        [_calls(("r1", "read", {"path": "dot.gif"}))], [Chunk(text="A dot.")]])
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "prompt", text="look")
+        await client.turns(1)
+        [result] = [e for e in client.events("ToolResult")]
+        await client.close()
+        return result
+
+    result = asyncio.run(scenario())
+    assert result["outcome"] == "completed"
+    assert (result["image"]["name"], result["image"]["width"], result["image"]["height"]) == ("dot.gif", 2, 3)
+    assert base64.b64decode(result["image"]["data"]) == gif
+
+
 def test_files_lists_what_the_at_picker_shows(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("")

@@ -690,7 +690,12 @@ class _Server:
         self._steer_count = 0
 
     def event(self, event) -> None:
-        self.write({"jsonrpc": "2.0", "method": "event", "params": _events().to_json(event)})
+        params = _events().to_json(event)
+        if params.get("image"):
+            # The driver may run on another machine: the bytes go, not a path.
+            from moka_code.harness import images
+            params["image"] = {**params["image"], "data": images.encode(params["image"])}
+        self.write({"jsonrpc": "2.0", "method": "event", "params": params})
 
     def _error(self, request_id, code: int, message: str) -> None:
         self.write({"jsonrpc": "2.0", "id": request_id,
