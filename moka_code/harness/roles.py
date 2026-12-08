@@ -6,8 +6,10 @@ role-specific prompt.  There is no permission engine and no container code in
 moka; isolation is the user's responsibility (see
 ``plans/containerization.md`` and ``plans/roles_rework.md``).
 
-One role per file at ``<config>/roles/<name>.toml``.  The file name is the role
-name; the body is ``description`` / ``prompt`` / technical scalars, then a
+One role per file at ``<config>/roles/<name>.toml``, or a project's own at
+``<config>/projects/<key>/roles/<name>.toml``: a project's role wins over a
+global one of the same name (a copy changed for one project).  The file name
+is the role name; the body is ``description`` / ``prompt`` / technical scalars, then a
 ``[tools]`` table with one ``<tool> = "no" | "ask" | "yes"`` entry per built-in
 tool and a ``[mcps]`` table with one server = value line per MCP server.
 """
@@ -165,8 +167,30 @@ def _default_roles_dir() -> Path:
 _ROLES_DIR = _default_roles_dir()
 
 
-def role_file(name: str) -> Path:
-    return _ROLES_DIR / f"{name}.toml"
+def _workspace(workspace: str | Path | None) -> str | Path:
+    if workspace is not None:
+        return workspace
+    from moka_code.harness.harness import current_workspace
+
+    return current_workspace()
+
+
+def local_roles_dir(workspace: str | Path | None = None) -> Path:
+    """The project's own roles: ``projects/<key>/roles/``."""
+    from moka_code import projects
+
+    return projects.project_dir(_workspace(workspace)) / "roles"
+
+
+def role_scope(name: str, workspace: str | Path | None = None) -> str:
+    """``local`` when the project has its own file for the role, else ``global``."""
+    return "local" if (local_roles_dir(workspace) / f"{name}.toml").is_file() else "global"
+
+
+def role_file(name: str, workspace: str | Path | None = None) -> Path:
+    """The file the role is read from: the project's own, else the global one."""
+    local = local_roles_dir(workspace) / f"{name}.toml"
+    return local if local.is_file() else _ROLES_DIR / f"{name}.toml"
 
 
 def _validate_name(name: str) -> str:
@@ -176,13 +200,21 @@ def _validate_name(name: str) -> str:
     return name
 
 
-def _iter_role_files():
-    if not _ROLES_DIR.exists():
+def _iter_role_files(directory: Path | None = None):
+    directory = directory or _ROLES_DIR
+    if not directory.exists():
         return []
     return sorted(
-        path for path in _ROLES_DIR.glob("*.toml")
+        path for path in directory.glob("*.toml")
         if not path.stem.startswith(_HIDDEN_PREFIXES)
     )
+
+
+def _effective_role_files(workspace: str | Path | None = None) -> list[Path]:
+    """The global role files and the project's own, a project's winning on a name."""
+    files = {path.stem: path for path in _iter_role_files()}
+    files.update({path.stem: path for path in _iter_role_files(local_roles_dir(workspace))})
+    return [files[name] for name in sorted(files)]
 
 
 # Role keys that were replaced: reported, never aliased (a depth of 0 must not
@@ -521,7 +553,7 @@ def ensure_roles_dir() -> Path:
             path.unlink()
     if not _iter_role_files():
         for name, role in builtin_roles().items():
-            role_file(name).write_text(_role_template(role), encoding="utf-8")
+            (_ROLES_DIR / f"{name}.toml").write_text(_role_template(role), encoding="utf-8")
     for path in _iter_role_files():
         _migrate_role_file(path)
     return _ROLES_DIR
@@ -626,33 +658,36 @@ def delete_role(name: str) -> None:
     role_file(name).unlink(missing_ok=True)
 
 
-def load_role(name: str) -> Role:
-    """The role in ``roles/<name>.toml``; ``KeyError`` when there is no such file."""
-    path = role_file(name)
+def load_role(name: str, workspace: str | Path | None = None) -> Role:
+    """The role in the project's ``roles/<name>.toml``, else the global one;
+    ``KeyError`` when there is no such file."""
+    path = role_file(name, workspace)
     if not path.exists():
         raise KeyError(f"Role not found: {name}")
     return _role_from_dict(name, _read_role_file(path))
 
 
-def role_file_stat(name: str) -> Optional[tuple[int, int]]:
-    """``(mtime_ns, size)`` of the role's file, ``None`` when it is gone: the
-    cheap check that tells whether a running role may differ from its file."""
+def role_file_stat(name: str, workspace: str | Path | None = None) -> Optional[tuple[int, int, str]]:
+    """``(mtime_ns, size, path)`` of the role's file, ``None`` when it is gone:
+    the cheap check that tells whether a running role may differ from its file
+    (the path: a project's copy made or removed changes which file it is)."""
+    path = role_file(name, workspace)
     try:
-        stat = role_file(name).stat()
+        stat = path.stat()
     except OSError:
         return None
-    return stat.st_mtime_ns, stat.st_size
+    return stat.st_mtime_ns, stat.st_size, str(path)
 
 
-def list_roles() -> list[str]:
-    """The names of the role files."""
-    return [path.stem for path in _iter_role_files()]
+def list_roles(workspace: str | Path | None = None) -> list[str]:
+    """The names of the role files, global and the project's own."""
+    return [path.stem for path in _effective_role_files(workspace)]
 
 
-def validate_roles() -> list[str]:
-    """Return validation errors for every role file (surfaced by /reload)."""
+def validate_roles(workspace: str | Path | None = None) -> list[str]:
+    """Return validation errors for every role file in effect (surfaced by /reload)."""
     errors: list[str] = []
-    for path in _iter_role_files():
+    for path in _effective_role_files(workspace):
         try:
             data = _read_role_file(path)
         except ValueError as exc:

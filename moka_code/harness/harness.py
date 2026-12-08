@@ -130,7 +130,7 @@ class Harness:
         # loads; with none, a placeholder without tools (the notice band says so).
         from moka_code.harness import roles
         self.role = role if role is not None else roles.default_role()
-        self._role_stat = roles.role_file_stat(self.role.name)
+        self._role_stat = roles.role_file_stat(self.role.name, self.workspace)
 
         # Permission gate turns the role's per-tool setting into a decision.
         self._permission_gate = PermissionGate(role=self.role)
@@ -196,7 +196,7 @@ class Harness:
 
         previous = getattr(self, "role", None)
         self.role = role
-        self._role_stat = roles.role_file_stat(role.name)
+        self._role_stat = roles.role_file_stat(role.name, getattr(self, "workspace", None))
         self._permission_gate.set_role(role)
         self._rebuild_tools()
         self.debug_stream.log("ROLE", {"name": role.name, "tools": sorted(role.enabled_tool_names())})
@@ -214,12 +214,12 @@ class Harness:
         name = self.role.name
         if name == roles.NO_ROLE:
             return "none"
-        stat = roles.role_file_stat(name)
+        stat = roles.role_file_stat(name, getattr(self, "workspace", None))
         if stat is None:
             return "gone"
         if stat != self._role_stat:
             try:
-                fresh = roles.load_role(name)
+                fresh = roles.load_role(name, getattr(self, "workspace", None))
             except (KeyError, OSError, ValueError):
                 return "changed"        # /reload says why it does not load
             if fresh != self.role:

@@ -258,6 +258,7 @@ async def _list(args, workspace: str) -> int:
                 _say(f'role "{name}" does not load: {exc}')
                 continue
             rows.append({"name": name, "description": role.description,
+                         "scope": roles.role_scope(name),
                          "tools": dict(role.tools), "mcps": dict(role.mcps),
                          "require_sandbox": role.require_sandbox,
                          "default": name == default})

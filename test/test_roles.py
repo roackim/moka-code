@@ -13,6 +13,9 @@ from moka_code.harness.roles import (
     ensure_roles_dir,
     load_role,
     list_roles,
+    role_file,
+    role_file_stat,
+    role_scope,
     validate_roles,
 )
 import moka_code.harness.roles as roles_module
@@ -483,3 +486,65 @@ def test_reload_says_when_the_running_roles_file_is_gone(tmp_path, monkeypatch):
 
     assert "roles/agent.toml is gone" in _reapply_role(ui)[0]
     assert harness.role.name == "agent"
+
+
+# --- a project's own roles -------------------------------------------------
+
+@pytest.fixture
+def two_scopes(tmp_path, monkeypatch):
+    """A global roles folder and a project (its own roles in its config folder)."""
+    from moka_code import projects, settings
+
+    monkeypatch.setattr(roles_module, "_ROLES_DIR", tmp_path / "roles")
+    monkeypatch.setattr(settings, "get_config_dir", lambda: tmp_path)
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    (tmp_path / "roles").mkdir()
+    local = projects.project_dir(workspace) / "roles"
+    local.mkdir(parents=True)
+
+    def write(folder, name, description):
+        role = Role(name=name, description=description, tools={"read": "yes"})
+        (folder / f"{name}.toml").write_text(roles_module._role_template(role), encoding="utf-8")
+
+    write(tmp_path / "roles", "agent", "global agent")
+    write(tmp_path / "roles", "careful", "global careful")
+    write(local, "careful", "the project's careful")
+    write(local, "docs", "the project's own")
+    return workspace, local
+
+
+def test_a_projects_role_wins_over_a_global_one(two_scopes):
+    workspace, local = two_scopes
+    assert list_roles(workspace) == ["agent", "careful", "docs"]
+    assert load_role("careful", workspace).description == "the project's careful"
+    assert load_role("agent", workspace).description == "global agent"
+    assert load_role("docs", workspace).description == "the project's own"
+    assert role_scope("careful", workspace) == "local"
+    assert role_scope("agent", workspace) == "global"
+    assert role_file("careful", workspace) == local / "careful.toml"
+
+
+def test_another_project_sees_only_the_global_roles(two_scopes, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    assert list_roles(other) == ["agent", "careful"]
+    assert load_role("careful", other).description == "global careful"
+    with pytest.raises(KeyError):
+        load_role("docs", other)
+
+
+def test_removing_a_projects_copy_changes_the_file_stat(two_scopes):
+    workspace, local = two_scopes
+    before = role_file_stat("careful", workspace)
+    (local / "careful.toml").unlink()
+    after = role_file_stat("careful", workspace)
+    assert before is not None and after is not None
+    assert before[2] != after[2]
+    assert load_role("careful", workspace).description == "global careful"
+
+
+def test_a_broken_projects_role_is_reported(two_scopes):
+    workspace, local = two_scopes
+    (local / "docs.toml").write_text("[tools]\nread = \"maybe\"\n", encoding="utf-8")
+    assert validate_roles(workspace)
