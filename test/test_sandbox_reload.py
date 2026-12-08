@@ -131,7 +131,7 @@ def test_a_sandbox_change_waits_for_the_running_response_and_says_so(running):
     assert any("run /reload once the response is done" in m for m in ui.chat_history_panel.messages)
 
 
-def test_reload_reports_a_name_in_both_scopes(running):
+def test_reload_takes_the_projects_sandbox_of_a_name_in_both_scopes(running):
     harness, workspace, _path = running
     projects.create_sandbox(workspace, "global", "bubblewrap", "dup")
     (projects.scope_dir("local", workspace) / "dup.toml").write_text(
@@ -140,7 +140,8 @@ def test_reload_reports_a_name_in_both_scopes(running):
     ui = _UI(harness)
     asyncio.run(cmd_reload(ui, []))
 
-    assert any("'dup' exists in both global and local" in m for m in ui.chat_history_panel.messages)
+    assert not any("exists in both" in m for m in ui.chat_history_panel.messages)
+    assert projects.load_project(workspace).sandboxes["dup"].scope == "local"
 
 
 # --- a stale image ---------------------------------------------------------

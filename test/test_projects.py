@@ -111,20 +111,24 @@ def test_dockerfile_resolves_next_to_the_sandbox_file(config_dir, workspace):
     assert spec.dockerfile == str(projects.scope_dir("local", workspace) / "dev.Containerfile")
 
 
-def test_a_name_in_both_scopes_is_an_error_and_unusable(config_dir, workspace):
+def test_a_name_in_both_scopes_is_the_projects(config_dir, workspace):
+    """A project's own sandbox wins over a global one of the same name."""
     _write("global", workspace, "dev", 'type = "bubblewrap"\n')
-    _write("local", workspace, "dev", 'type = "bubblewrap"\n')
+    _write("local", workspace, "dev", 'type = "bubblewrap"\nnetwork = true\n')
     _write("local", workspace, "other", 'type = "bubblewrap"\n')
     projects.set_active(workspace, "dev")
 
     errors: list[str] = []
     project = projects.load_project(workspace, errors)
 
-    assert "dev" not in project.sandboxes
-    assert "other" in project.sandboxes                    # unrelated entries unaffected
-    assert project.active is None                          # nothing active
-    assert any("'dev' exists in both global and local" in e for e in errors)
-    assert not any("is not defined" in e for e in errors)  # one error, not two
+    assert project.sandboxes["dev"].scope == "local"
+    assert project.sandboxes["dev"].network is True
+    assert "other" in project.sandboxes
+    assert project.active == "dev"
+    assert errors == []
+    stat = projects.sandbox_file_stat(workspace, "dev")
+    local = (projects.scope_dir("local", workspace) / "dev.toml").stat()
+    assert stat == (local.st_mtime_ns, local.st_size)
 
 
 def test_a_sandbox_timeout_key_is_retired_and_the_entry_skipped(config_dir, workspace):

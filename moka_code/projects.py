@@ -272,7 +272,8 @@ def _read_meta(workspace: str | Path, errors: list[str]) -> dict:
 def load_project(workspace: str | Path, errors: Optional[list[str]] = None) -> ProjectConfig:
     """The sandboxes visible from ``workspace`` (tolerant of errors).
 
-    A name present in both scopes is reported and excluded; so is a broken file.
+    A name present in both scopes is the project's (local wins: a global
+    sandbox changed for one project); a broken file is reported and excluded.
     """
     errors = errors if errors is not None else []
     meta = _read_meta(workspace, errors)
@@ -289,18 +290,12 @@ def load_project(workspace: str | Path, errors: Optional[list[str]] = None) -> P
             if entry is not None:
                 found.setdefault(entry.name, []).append(entry)
 
-    conflicts: set[str] = set()
     for name, entries in found.items():
-        if len(entries) > 1:
-            conflicts.add(name)
-            errors.append(
-                f"sandbox '{name}' exists in both global and local — rename one")
-        else:
-            project.sandboxes[name] = entries[0]
+        project.sandboxes[name] = next(
+            (entry for entry in entries if entry.scope == "local"), entries[0])
 
     if project.active is not None and project.active not in project.sandboxes:
-        if project.active not in conflicts:
-            errors.append(f"active sandbox '{project.active}' is not defined")
+        errors.append(f"active sandbox '{project.active}' is not defined")
         project.active = None
 
     return project
@@ -317,7 +312,7 @@ def active_spec(project: ProjectConfig) -> Optional[ContainerSpec]:
 def sandbox_file_stat(workspace: str | Path, name: str) -> Optional[tuple[int, int]]:
     """``(mtime_ns, size)`` of the sandbox's file, ``None`` when it is gone: the
     cheap check that tells whether a running sandbox may differ from its file."""
-    for scope in SCOPES:
+    for scope in reversed(SCOPES):      # the project's own first: it wins
         try:
             stat = (scope_dir(scope, workspace) / f"{name}.toml").stat()
         except OSError:
