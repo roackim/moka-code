@@ -1358,7 +1358,8 @@ class Harness:
 
             decision, rule = self._permission_gate.decide(tool_name, args)
             prompt = self._build_permission_prompt(tool_name, args)
-            diff = await self._edit_preview(args) if tool_name == "edit" else ""
+            diff = (await self._edit_preview(args) if tool_name == "edit"
+                    else await self._write_preview(args) if tool_name == "write" else "")
             asked = decision == "ask"
             # Decided by the role (auto) or asked: the user decides in the UI.
             # Asking from the request on: quitting at any point after it keeps
@@ -1530,6 +1531,29 @@ class Harness:
 
         # Matching and diffing a big file is real work: off the event loop.
         return await asyncio.to_thread(_diff)
+
+    async def _write_preview(self, args: Dict[str, Any]) -> str:
+        """The unified diff a ``write`` call would make: the file as it is now
+        (nothing when it does not exist yet) to the content written; "" when
+        it is not a text file or would not change. Read through the active
+        transport, as ``_edit_preview``; for the UI, not the model."""
+        from moka_code import settings
+        from moka_code.harness.changes import edit_diff
+
+        path, content = args.get("path"), args.get("content")
+        tool = self.tools_map.get("write")
+        if tool is None or not isinstance(path, str) or not isinstance(content, str):
+            return ""
+        try:
+            before = await tool.transport.execute("read", {"path": path})
+        except Exception:                   # a transport failure
+            return ""
+        if before == f"File not found: {path}":
+            before = ""                     # a new file: all of it added
+        if not isinstance(before, str) or before == content:
+            return ""
+        return await asyncio.to_thread(
+            edit_diff, before, content, path, settings.config.context_diff_context)
 
     def _take_tool_image(self, found: Dict[str, Any]) -> Tuple[str, Optional[Dict[str, Any]]]:
         """Turn an image returned by ``read`` into ``(tool result, reference)``.

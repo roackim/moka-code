@@ -55,3 +55,27 @@ def test_expanded_edit_line_shows_the_preview(monkeypatch):
     msg.rebuild_tool_display()
     text = msg.formatted_text if hasattr(msg, "formatted_text") else ""
     assert "3 + " in text and "LINE3" in text and "line4" in text
+
+
+def _write_preview(tmp_path, path, content):
+    agent = SimpleNamespace(tools_map=create_toolset(tmp_path))
+    return asyncio.run(Harness._write_preview(agent, {"path": path, "content": content}))
+
+
+def test_a_write_over_a_file_is_diffed_against_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings.config, "context_diff_context", 1)
+    (tmp_path / "f.txt").write_text(FILE)
+    diff = _write_preview(tmp_path, "f.txt", FILE.replace("line10\n", "LINE10\n"))
+    assert "@@ -9,3 +9,3 @@" in diff and "-line10\n+LINE10\n" in diff
+    assert (tmp_path / "f.txt").read_text() == FILE        # nothing written
+
+
+def test_a_write_of_a_new_file_is_all_added(tmp_path):
+    diff = _write_preview(tmp_path, "new.txt", "a\nb\n")
+    assert "@@ -0,0 +1,2 @@" in diff and "+a\n+b\n" in diff
+    assert not (tmp_path / "new.txt").exists()
+
+
+def test_no_write_preview_when_nothing_changes(tmp_path):
+    (tmp_path / "f.txt").write_text(FILE)
+    assert _write_preview(tmp_path, "f.txt", FILE) == ""
