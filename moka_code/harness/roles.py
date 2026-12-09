@@ -222,11 +222,22 @@ def _effective_role_files(workspace: str | Path | None = None) -> list[Path]:
 _RETIRED_ROLE_KEYS = {"replay_reasoning_depth": "preserve_thinking = true|false"}
 
 
+def _where(path: Path) -> str:
+    """A role file as errors name it: relative to the config folder
+    (``roles/<name>.toml``, ``projects/<key>/roles/<name>.toml``)."""
+    from moka_code import settings
+
+    try:
+        return path.relative_to(settings.get_config_dir()).as_posix()
+    except ValueError:
+        return f"roles/{path.name}"
+
+
 def _read_role_file(path: Path) -> dict[str, Any]:
     try:
         return toml.load(path)
     except (toml.TomlDecodeError, OSError) as exc:
-        raise ValueError(f"roles/{path.name}: {exc}") from exc
+        raise ValueError(f"{_where(path)}: {exc}") from exc
 
 
 #: Top-level scalar keys of a role file (everything else is a tool table or a
@@ -251,7 +262,7 @@ def _check_tool_value(where: str, key: str, value: Any) -> str:
     return value
 
 
-def _role_from_dict(name: str, data: dict[str, Any]) -> Role:
+def _role_from_dict(name: str, data: dict[str, Any], where: Optional[str] = None) -> Role:
     """Build a validated role from a parsed file body.
 
     Current shape: scalars plus a ``[tools]`` table (built-ins) and a ``[mcps]``
@@ -261,24 +272,26 @@ def _role_from_dict(name: str, data: dict[str, Any]) -> Role:
     """
     from moka_code.harness.tools import registered_tool_names
 
+    where = where or f"roles/{name}.toml"
+
     registered = set(registered_tool_names())
     tools: dict[str, str] = {}
     mcps: dict[str, str] = {}
 
     raw_tools = data.get("tools")
     if raw_tools is not None and not isinstance(raw_tools, dict):
-        raise ValueError(f"roles/{name}.toml: [tools] must be a table")
+        raise ValueError(f"{where}: [tools] must be a table")
     raw_mcps = data.get("mcps")
     if raw_mcps is not None and not isinstance(raw_mcps, dict):
-        raise ValueError(f"roles/{name}.toml: [mcps] must be a table")
+        raise ValueError(f"{where}: [mcps] must be a table")
 
     def add_tool(key: str, value: Any) -> None:
         key = _RETIRED_TOOL_ALIASES.get(key, key)
         if key in _RETIRED_TOOLS:
             return
         if key not in registered:
-            raise ValueError(f"roles/{name}.toml: unknown tool '{key}'")
-        tools[key] = _check_tool_value(f"roles/{name}.toml", key, value)
+            raise ValueError(f"{where}: unknown tool '{key}'")
+        tools[key] = _check_tool_value(where, key, value)
 
     if raw_tools is not None:
         for key, value in raw_tools.items():
@@ -289,7 +302,7 @@ def _role_from_dict(name: str, data: dict[str, Any]) -> Role:
         if key == "bash" and isinstance(value, dict):
             continue                       # [bash.rules], below
         if key in _RETIRED_ROLE_KEYS:
-            raise ValueError(f"roles/{name}.toml: {key} is replaced by {_RETIRED_ROLE_KEYS[key]}")
+            raise ValueError(f"{where}: {key} is replaced by {_RETIRED_ROLE_KEYS[key]}")
         add_tool(str(key), value)         # legacy flat tool line
 
     if raw_mcps is not None:
@@ -297,25 +310,25 @@ def _role_from_dict(name: str, data: dict[str, Any]) -> Role:
         for key, value in raw_mcps.items():
             key = str(key)
             if key not in configured:
-                raise ValueError(f"roles/{name}.toml: unknown MCP server '{key}' "
+                raise ValueError(f"{where}: unknown MCP server '{key}' "
                                  "(declare it in mcp.toml)")
-            mcps[key] = _check_tool_value(f"roles/{name}.toml", key, value)
+            mcps[key] = _check_tool_value(where, key, value)
 
     preserve = data.get("preserve_thinking", True)
     if not isinstance(preserve, bool):
-        raise ValueError(f"roles/{name}.toml: preserve_thinking must be true or false")
+        raise ValueError(f"{where}: preserve_thinking must be true or false")
     timeout = data.get("tool_timeout", DEFAULT_TOOL_TIMEOUT)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         raise ValueError(
-            f"roles/{name}.toml: tool_timeout must be a number of seconds (0 or less = no limit)")
+            f"{where}: tool_timeout must be a number of seconds (0 or less = no limit)")
     color = data.get("color", "")
     if color != "":
         from moka_code.settings import _coerce
 
         color, error = _coerce("color", color)
         if error:
-            raise ValueError(f"roles/{name}.toml: color {error}")
-    rules = _bash_rules(name, data.get("bash"))
+            raise ValueError(f"{where}: color {error}")
+    rules = _bash_rules(where, data.get("bash"))
     return Role(
         name=name,
         description=str(data.get("description", "")),
@@ -331,9 +344,8 @@ def _role_from_dict(name: str, data: dict[str, Any]) -> Role:
     )
 
 
-def _bash_rules(name: str, table: Any) -> dict[str, tuple[str, ...]]:
-    """The ``[bash.rules]`` lists (``ask``, ``deny``), validated."""
-    where = f"roles/{name}.toml"
+def _bash_rules(where: str, table: Any) -> dict[str, tuple[str, ...]]:
+    """The ``[bash.rules]`` lists (``ask``, ``deny``), validated (``where``: the file, for errors)."""
     if table is None:
         return {}
     if not isinstance(table, dict) or set(table) - {"rules"}:
@@ -664,7 +676,7 @@ def load_role(name: str, workspace: str | Path | None = None) -> Role:
     path = role_file(name, workspace)
     if not path.exists():
         raise KeyError(f"Role not found: {name}")
-    return _role_from_dict(name, _read_role_file(path))
+    return _role_from_dict(name, _read_role_file(path), _where(path))
 
 
 def role_file_stat(name: str, workspace: str | Path | None = None) -> Optional[tuple[int, int, str]]:
@@ -694,10 +706,10 @@ def validate_roles(workspace: str | Path | None = None) -> list[str]:
             errors.append(str(exc))
             continue
         try:
-            role = _role_from_dict(path.stem, data)
+            role = _role_from_dict(path.stem, data, _where(path))
         except ValueError as exc:
             errors.append(str(exc))
             continue
         if (role.bash_ask or role.bash_deny) and role.permission_for("bash") == "no":
-            errors.append(f'roles/{path.stem}.toml: [bash.rules] has no effect while bash = "no"')
+            errors.append(f'{_where(path)}: [bash.rules] has no effect while bash = "no"')
     return errors

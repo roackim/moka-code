@@ -544,7 +544,12 @@ def test_removing_a_projects_copy_changes_the_file_stat(two_scopes):
     assert load_role("careful", workspace).description == "global careful"
 
 
-def test_a_broken_projects_role_is_reported(two_scopes):
+def test_a_broken_projects_role_is_reported_with_its_own_file(two_scopes):
     workspace, local = two_scopes
     (local / "docs.toml").write_text("[tools]\nread = \"maybe\"\n", encoding="utf-8")
-    assert validate_roles(workspace)
+    (local / "careful.toml").write_text("not toml [", encoding="utf-8")
+    errors = validate_roles(workspace)
+    key = local.parent.name
+    assert any(error.startswith(f"projects/{key}/roles/docs.toml:") for error in errors)
+    assert any(error.startswith(f"projects/{key}/roles/careful.toml:") for error in errors)
+    assert not any(error.startswith("roles/") for error in errors)
