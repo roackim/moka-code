@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from pathlib import Path
 import re
 import signal
 import sys
@@ -354,6 +355,29 @@ def run_check(args) -> int:
         for p in problems:
             print(f"{p['file']}: {p['message']}" if p["file"] else p["message"])
     return 1 if problems else 0
+
+
+def run_project(args) -> int:
+    """``moka project``: this project's key and folder in moka's config, made
+    with ``--create`` (``project.toml`` holding its path; an existing one is
+    left as it is)."""
+    from moka_code import projects
+
+    workspace = os.getcwd()
+    folder = projects.project_dir(workspace)
+    try:
+        if args.create:
+            projects.ensure_project(workspace)
+    except OSError as exc:
+        _say(str(exc))
+        return 2
+    info = {"key": projects.project_key(workspace), "folder": str(folder),
+            "path": str(Path(workspace).resolve()), "exists": folder.is_dir()}
+    if args.json:
+        print(json.dumps(info))
+    else:
+        print(info["folder"])
+    return 0
 
 
 # -- the conversation: setup, saving, closing ------------------------------------

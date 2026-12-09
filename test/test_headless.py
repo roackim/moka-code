@@ -285,3 +285,55 @@ def test_check_reports_each_problem_with_its_file(tmp_path):
 
     code, out = check()
     assert code == 1 and "servers.toml: [servers.openrouter].api_key: $NOPE_KEY is not set" in out
+
+
+def test_check_names_a_projects_role_by_its_own_file(tmp_path):
+    import subprocess
+    import sys
+
+    from moka_code import projects
+
+    config = tmp_path / "config"
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {**os.environ, "MOKA_CONFIG_DIR": str(config)}
+    key = projects.project_key(work)
+    (config / "projects" / key / "roles").mkdir(parents=True)
+    (config / "projects" / key / "roles" / "mine.toml").write_text("[tools]\nread = \"maybe\"\n")
+    done = subprocess.run([sys.executable, "-m", "moka_code.main", "check", "--json"],
+                          cwd=work, env=env, capture_output=True, text=True)
+    files = {p["file"] for p in json.loads(done.stdout)["problems"]}
+    assert files == {f"projects/{key}/roles/mine.toml"}
+
+
+def test_project_gives_the_folder_and_makes_it_on_request(tmp_path):
+    import subprocess
+    import sys
+
+    from moka_code import projects
+
+    config = tmp_path / "config"
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {**os.environ, "MOKA_CONFIG_DIR": str(config)}
+
+    def project(*flags):
+        done = subprocess.run([sys.executable, "-m", "moka_code.main", "project", *flags],
+                              cwd=work, env=env, capture_output=True, text=True)
+        return done.returncode, done.stdout
+
+    key = projects.project_key(work)
+    folder = config / "projects" / key
+    code, out = project("--json")
+    assert code == 0
+    assert json.loads(out) == {"key": key, "folder": str(folder), "path": str(work.resolve()), "exists": False}
+    assert not folder.exists()
+
+    code, out = project("--create", "--json")
+    assert json.loads(out)["exists"] is True
+    assert f'path = "{work.resolve()}"' in (folder / "project.toml").read_text()
+
+    (folder / "project.toml").write_text(f'path = "{work.resolve()}"\nactive = "box"\n')
+    project("--create")
+    assert 'active = "box"' in (folder / "project.toml").read_text()      # left as it is
+    assert project() == (0, f"{folder}\n")

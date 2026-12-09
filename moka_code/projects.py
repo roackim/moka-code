@@ -471,6 +471,14 @@ def _write_meta(workspace: str | Path, active: Optional[str]) -> None:
         encoding="utf-8")
 
 
+def ensure_project(workspace: str | Path) -> Path:
+    """The project's folder in the config, made when missing (its ``project.toml``
+    holding its path, no active sandbox); an existing one is left as it is."""
+    if not project_file(workspace).exists():
+        _write_meta(workspace, None)
+    return project_dir(workspace)
+
+
 def set_active(workspace: str | Path, name: Optional[str]) -> None:
     """Persist the project's active sandbox (``None`` clears it)."""
     _write_meta(workspace, name)
@@ -489,6 +497,7 @@ __all__ = [
     "project_name",
     "project_key",
     "project_dir",
+    "ensure_project",
     "project_file",
     "scope_dir",
     "validate_name",
