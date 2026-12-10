@@ -976,7 +976,7 @@ class Harness:
             tokens_before=tokens_before,
             tokens_after=tokens_after,
         )
-        yield events.Compacted(compaction_id)
+        yield events.Compacted(compaction_id, tokens_after)
 
     async def _auto_compact(self, at: float, running: bool) -> AsyncGenerator[events.Event, None]:
         """Compact when the next request would reach ``at`` of the context window.

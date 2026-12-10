@@ -193,8 +193,10 @@ class CompactionText:
 @dataclass
 class Compacted:
     """The history was compacted; ``marker_id`` is the summary entry's id
-    (``compaction.compaction_view`` describes it)."""
+    (``compaction.compaction_view`` describes it). ``tokens``: the context's
+    estimated size after it (no reply has counted it yet)."""
     marker_id: str
+    tokens: Optional[int] = None
 
 
 @dataclass

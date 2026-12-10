@@ -400,6 +400,7 @@ def test_compact_runs_as_a_turn_and_saves(tmp_path):
     kinds = [e["type"] for e in client.events()]
     last = kinds[kinds.index("CompactionStarted"):]
     assert last[0] == "CompactionStarted" and "Compacted" in last and last[-1] == "TurnEnded"
+    assert client.events("Compacted")[0]["tokens"] > 0
     saved = json.loads(save.read_text())["history"]
     assert any(str(e.get("content", "")).startswith("[COMPACTION_SUMMARY]") for e in saved)
 
