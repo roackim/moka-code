@@ -523,6 +523,7 @@ class Driver:
         self._steers: dict = {}                     # key -> (text, images) not joined yet
         self._waiting: Optional[str] = None         # the call waiting for approval
         self._resume = False                        # a ``resume`` asked for
+        self._compact = False                       # a ``compact`` asked for
         self._wake = asyncio.Event()
         harness.on_background_done = self._wake.set
 
@@ -543,7 +544,7 @@ class Driver:
     @property
     def busy(self) -> bool:
         """A turn runs, or one is about to start."""
-        return self._turn is not None or bool(self.queue) or self._resume
+        return self._turn is not None or bool(self.queue) or self._resume or self._compact
 
     def resume(self) -> bool:
         """Run a turn that carries on from the history as it is (its unanswered
@@ -551,6 +552,15 @@ class Driver:
         if self.busy:
             return False
         self._resume = True
+        self._wake.set()
+        return True
+
+    def compact(self) -> bool:
+        """Compact the history now, run as a turn (its events, ``TurnEnded``,
+        saved after it; ``stop`` cancels it); False when a turn runs or is due."""
+        if self.busy:
+            return False
+        self._compact = True
         self._wake.set()
         return True
 
@@ -588,6 +598,9 @@ class Driver:
             elif self._resume:
                 self._resume = False
                 await self._run_turn(self.harness.resume())
+            elif self._compact:
+                self._compact = False
+                await self._run_turn(self._compaction())
             elif self.harness.background_waiting():
                 await self._run_turn(self.harness.resume())
             elif until_idle and not self.harness.background_running():
@@ -616,6 +629,20 @@ class Driver:
             self.emit(_events().TurnEnded(outcome=outcome))
             if self.on_turn_end is not None:
                 self.on_turn_end()
+
+    async def _compaction(self):
+        """``harness.compact``'s events; a ``Notice`` when there is nothing to
+        compact, ``CompactionFailed`` when the summary request fails."""
+        events = _events()
+        result: dict = {}
+        try:
+            async for event in self.harness.compact(result=result):
+                yield event
+        except Exception as exc:
+            yield events.CompactionFailed(message=f"Compaction failed: {exc}")
+            return
+        if not result.get("ok"):
+            yield events.Notice(message=result.get("message", "Nothing to compact."))
 
     async def _consume(self, stream) -> str:
         events = _events()
@@ -902,6 +929,13 @@ class _Server:
         """Start a turn that carries on from the history as it is: its
         unanswered tool calls run again (an ``ask`` asks again), then the loop."""
         if not self.driver.resume():
+            raise _Refused("a turn runs")
+        return {}
+
+    def _do_compact(self, request_id, params: dict) -> dict:
+        """Compact the history now, between turns, as ``/compact`` does: run as
+        a turn, so its events come, then ``TurnEnded``, and ``stop`` cancels it."""
+        if not self.driver.compact():
             raise _Refused("a turn runs")
         return {}
 

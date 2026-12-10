@@ -369,6 +369,41 @@ def test_an_image_a_call_reads_comes_with_its_result(tmp_path, monkeypatch):
     assert base64.b64decode(result["image"]["data"]) == gif
 
 
+def test_compact_runs_as_a_turn_and_saves(tmp_path):
+    """``/compact`` from the driver: between turns only, its events then
+    ``TurnEnded``, saved after it; nothing to compact is a notice."""
+    save = tmp_path / "run.json"
+    conversation, requests = _conversation(tmp_path, {}, [
+        Chunk(text="one"), [Chunk(text="two"), 30], Chunk(text="the summary")], save=str(save))
+
+    async def scenario():
+        client = Client(conversation)
+        client.send(1, "compact")
+        assert (await client.reply(1))["result"] == {}
+        assert await client.turns(1) == ["done"]
+        assert client.events("Notice")[-1]["message"] == "No messages to compact."
+        client.send(2, "prompt", text="first")
+        await client.turns(2)
+        client.send(3, "prompt", text="second")
+        await wait_until(lambda: client.events("Token")[-1]["text"] == "two")
+        client.send(4, "compact")
+        assert (await client.reply(4))["error"]["code"] == 1
+        client.send(5, "stop")
+        await client.turns(3)
+        client.send(6, "compact")
+        assert (await client.reply(6))["result"] == {}
+        assert await client.turns(4) == ["done", "done", "stopped", "done"]
+        await client.close()
+        return client
+
+    client = asyncio.run(scenario())
+    kinds = [e["type"] for e in client.events()]
+    last = kinds[kinds.index("CompactionStarted"):]
+    assert last[0] == "CompactionStarted" and "Compacted" in last and last[-1] == "TurnEnded"
+    saved = json.loads(save.read_text())["history"]
+    assert any(str(e.get("content", "")).startswith("[COMPACTION_SUMMARY]") for e in saved)
+
+
 def test_files_lists_what_the_at_picker_shows(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("")

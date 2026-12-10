@@ -199,7 +199,7 @@ class Compacted:
 
 @dataclass
 class CompactionFailed:
-    """An auto-compaction did not happen; nothing in the history changed."""
+    """A compaction did not happen; nothing in the history changed."""
     message: str
 
 

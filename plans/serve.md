@@ -57,6 +57,7 @@ logs and notices go to stderr.
 | `kill` | `id` | Kills one running tool call or background command; the turn carries on. Error 1 if not running. |
 | `rewind` | `id` (history entry), or `call` (tool call id) | Between turns: cuts the history from entry `id` on (an edited message is then sent with `prompt`), or from the result of tool call `call` on (run it again with `resume`). A compaction still in effect keeps its marker. Saved at once. Error 1 while a turn runs or when there is no such entry. |
 | `resume` | — | Starts a turn that carries on from the history as it is: its unanswered tool calls run again (an `ask` asks again, a tool set to `ask` waits for approval again), then the loop. Error 1 while a turn runs. |
+| `compact` | — | Compacts the history now, as `/compact`: between turns, run as a turn (`CompactionStarted`, `CompactionText`…, `Compacted`, then `TurnEnded`; saved after it; `stop` cancels it). Nothing to compact: a `Notice` instead; the summary request failing: `CompactionFailed`, the history unchanged. Error 1 while a turn runs. |
 | `files` | — | The files and folders the TUI's `@` picker lists (`Harness.list_files_and_folders`, bounded by the context settings). Result: `{"files": [...]}`. Answered during a turn too. |
 
 No timeout on `approve` / `answer`: the turn waits for the driver.
