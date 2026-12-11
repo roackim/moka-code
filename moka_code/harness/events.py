@@ -214,6 +214,26 @@ class BackgroundDone:
 
 
 @dataclass
+class UserMessage:
+    """A user message, in a replayed conversation (``moka replay``, never
+    yielded by the harness: live, the driver sent it). ``images``: each
+    ``{"n", "name", "mime", "data"}``, ``data`` the base64 the file kept
+    (``None`` when it kept none)."""
+    message_id: str
+    text: str
+    images: list = field(default_factory=list)
+
+
+@dataclass
+class ContextEstimate:
+    """The context a replayed conversation's next request takes, estimated
+    (``moka replay``, last): ``compaction.estimate_tokens`` from the last
+    compaction on. A file keeps no usage; the system prompt and the tools'
+    schemas are not counted."""
+    tokens: int
+
+
+@dataclass
 class Done:
     """The generation stream has finished."""
 
@@ -245,7 +265,8 @@ class TurnEnded:
 Event = Union[
     Start, Steered, BackgroundDone, Token, Reasoning, ToolCallDraft, ToolCall, PermissionRequest,
     Questions, ToolStarted, ToolOutput, ToolResult, Usage, Error, Notice,
-    CompactionStarted, CompactionText, Compacted, CompactionFailed, Done, Ready, TurnEnded
+    CompactionStarted, CompactionText, Compacted, CompactionFailed, Done, Ready, TurnEnded,
+    UserMessage, ContextEstimate,
 ]
 
 

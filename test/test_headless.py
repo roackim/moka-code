@@ -280,8 +280,10 @@ def test_check_reports_each_problem_with_its_file(tmp_path):
     assert code == 1 and report["ok"] is False
     files = {p["file"] for p in report["problems"]}
     assert files == {"ui.toml", "servers.toml", "roles/bad.toml", "sandboxes/odd.toml"}
-    assert {"file": "servers.toml",
+    assert {"file": "servers.toml", "section": "servers.openrouter",
             "message": "[servers.openrouter].api_key: $NOPE_KEY is not set"} in report["problems"]
+    # A problem with no table to blame has none.
+    assert next(p for p in report["problems"] if p["file"] == "ui.toml")["section"] is None
 
     code, out = check()
     assert code == 1 and "servers.toml: [servers.openrouter].api_key: $NOPE_KEY is not set" in out

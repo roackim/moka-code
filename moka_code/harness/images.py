@@ -23,6 +23,8 @@ from typing import Any, Dict, Iterable, List, Optional
 ImageRef = Dict[str, Any]
 
 _EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
+#: The image types moka takes (pasted, read, sent).
+MIME_TYPES = tuple(_EXTENSIONS)
 
 # ``[image #N]`` markers inserted by a clipboard paste.
 MARKER_RE = re.compile(r"\[image #(\d+)\]")

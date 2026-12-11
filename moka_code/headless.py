@@ -294,11 +294,14 @@ async def _list(args, workspace: str) -> int:
 
 _FILE_PREFIX = re.compile(r"^((?:[\w.-]+/)*[\w.-]+\.toml): ")
 _SANDBOX_PREFIX = re.compile(r"^(global|local) sandbox '([^']+)': ")
+_SECTION = re.compile(r"^\[([^\]]+)\]")
 
 
 def config_problems(workspace: str) -> list[dict]:
-    """Every config problem as ``{"file", "message"}``: ``file`` relative to
-    the config folder (absolute outside it), None when no file is to blame."""
+    """Every config problem as ``{"file", "section", "message"}``: ``file``
+    relative to the config folder (absolute outside it), None when no file
+    is to blame; ``section`` the table it is about (``servers.<name>``, its
+    ``[...]`` that starts the message), None when none."""
     from moka_code import projects, settings
     from moka_code.harness import roles
     from moka_code.harness.endpoint import env_ref
@@ -332,6 +335,9 @@ def config_problems(workspace: str) -> list[dict]:
         if key_env and not os.getenv(key_env):
             problems.append({"file": settings.CONFIG_FILES["servers"],
                              "message": f"[servers.{name}].api_key: ${key_env} is not set"})
+    for found in problems:
+        section = _SECTION.match(found["message"])
+        found["section"] = section[1] if section else None
     return problems
 
 
@@ -355,6 +361,57 @@ def run_check(args) -> int:
         for p in problems:
             print(f"{p['file']}: {p['message']}" if p["file"] else p["message"])
     return 1 if problems else 0
+
+
+def run_replay(args) -> int:
+    """``moka replay FILE``: the conversation file's events, one JSON object
+    a line, as ``moka serve`` sends them live (``replay.history_events``),
+    then its context estimate. Nothing is loaded or written: no config, no
+    image cache. Exit 2: not a conversation file; 3: no such file."""
+    from moka_code.harness import events, replay, sessions
+
+    try:
+        _, history = sessions.read(args.file)
+    except FileNotFoundError:
+        _say(f"{args.file}: no such file")
+        return 3
+    except (OSError, ValueError) as exc:
+        _say(f"{args.file}: {exc}")
+        return 2
+    for event in replay.history_events(history):
+        sys.stdout.write(json.dumps(events.to_json(event), ensure_ascii=False, default=str) + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+def schema() -> dict:
+    """What moka's config takes, and its defaults, for a program that edits
+    it (``moka schema``): the server types, the built-in tools in order, a
+    role's defaults, ``context.toml``'s keys with their defaults, the
+    sandbox types, a sandbox name's pattern and its default image, the
+    image types a message takes."""
+    from moka_code import projects, sandbox, settings
+    from moka_code.harness import images, roles, tools
+    from moka_code.harness.providers import REGISTRY
+
+    role = roles.Role(name="", description="", prompt="")
+    return {
+        "servers": [{"type": cls.type, "label": getattr(cls, "label", cls.type),
+                     "fixed_url": getattr(cls, "fixed_url", None),
+                     "default_url": getattr(cls, "default_url", None)}
+                    for cls in REGISTRY.values()],
+        "tools": tools.registered_tool_names(),
+        "role": {"preserve_thinking": role.preserve_thinking, "tool_timeout": role.tool_timeout},
+        "context": {key: default for key, (_, _, default) in settings._CONTEXT_SPEC.items()},
+        "sandbox": {"types": list(projects.SANDBOX_TYPES), "name": projects._NAME_RE.pattern,
+                    "image": sandbox.DEFAULT_IMAGE},
+        "images": list(images.MIME_TYPES),
+    }
+
+
+def run_schema(args) -> int:
+    print(json.dumps(schema(), indent=2 if args.pretty else None))
+    return 0
 
 
 def run_project(args) -> int:

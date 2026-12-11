@@ -1,11 +1,14 @@
 # Scripts and headless runs
 
-Three subcommands run moka without its full-screen interface, for scripts and
+These subcommands run moka without its full-screen interface, for scripts and
 for programs that drive moka:
 
 - `moka list` prints what can be chosen.
 - `moka prompt` runs one turn and exits.
 - `moka serve` runs one conversation that another program drives.
+- `moka replay` prints a conversation file as the events `serve` sends.
+- `moka check` reports what is wrong in the config.
+- `moka schema` prints what the config takes, and its defaults.
 
 They write only their output to stdout. Notices, warnings and errors go to
 stderr, each line starting with `moka:`.
@@ -181,3 +184,46 @@ ends):
 `--save` is written after every turn and when the process ends. Closing stdin
 stops the turn, kills its commands, saves and exits 0; SIGINT / SIGTERM do
 the same and exit 130 / 143. stdin must be a pipe: a file would end at once.
+
+## moka replay
+
+```text
+moka replay FILE
+```
+
+Prints a conversation file (`--save`'s, or an `/export`) as the events
+`moka serve` sends live, one JSON object a line, as `--print events`: a
+program draws a past conversation with the code that draws a live one.
+Each user message is a `UserMessage` (`message_id`, `text`, and its
+`images`: `n`, `name`, `mime`, the base64 `data` the file kept) followed by
+its `Start`; each reply the events that drew it, its tool calls approved
+(`"auto": true`); each turn ends with `TurnEnded`. A compaction comes where
+it happened live. The last line is `ContextEstimate` (`tokens`: the next
+request's size, estimated from the last compaction on; a file keeps no
+usage). Nothing is loaded or written. Exit 2: not a conversation file;
+3: no such file.
+
+## moka check
+
+```text
+moka check [--json]
+```
+
+Prepares the config as every command does, then prints one line per
+problem. `--json` prints `{"ok", "notes", "problems"}`, each problem
+`{"file", "section", "message"}`: `file` relative to the config folder
+(null when no file is to blame), `section` the table it is about
+(`servers.<name>`; null when none). Exit 0: none, 1: some, 2: setup error.
+
+## moka schema
+
+```text
+moka schema [--pretty]
+```
+
+Prints, as one JSON object, what moka's config takes, for a program that
+edits it: `servers` (each type, its label, its `fixed_url` or
+`default_url`), `tools` (the built-in tools, in order), `role` (a role's
+defaults), `context` (`context.toml`'s keys and defaults), `sandbox`
+(`types`, the `name` pattern, the default `image`), `images` (the image
+types a message takes).

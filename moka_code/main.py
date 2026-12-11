@@ -17,7 +17,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("-r", "--resume", action="store_true",
                         help="pick a saved session of this project to resume")
     parser.add_argument("-V", "--version", action="version", version=f"moka {__version__}")
-    commands = parser.add_subparsers(dest="command", metavar="{list,prompt,serve,check,project,shell}")
+    commands = parser.add_subparsers(dest="command", metavar="{list,prompt,serve,check,project,shell,replay,schema}")
 
     listing = commands.add_parser(
         "list", help="print what can be chosen (one name per line)",
@@ -52,7 +52,7 @@ def _parser() -> argparse.ArgumentParser:
                     "created, files synced), then print one line per problem. "
                     "Exit 0: none, 1: some, 2: setup error.")
     check.add_argument("--json", action="store_true",
-                       help='one JSON object: {"ok", "notes", "problems": [{"file", "message"}]}')
+                       help='one JSON object: {"ok", "notes", "problems": [{"file", "section", "message"}]}')
     project = commands.add_parser(
         "project", help="print this project's folder in moka's config",
         description="Print this project's key and its folder in moka's config "
@@ -83,6 +83,20 @@ def _parser() -> argparse.ArgumentParser:
     shell.add_argument("run", nargs=argparse.REMAINDER, metavar="-- COMMAND",
                        help="run this command instead of a shell, without a TTY; its exit "
                             "code is moka's")
+    replay = commands.add_parser(
+        "replay", help="print a conversation file's events (JSONL)",
+        description="Print a conversation file (--save's) as the events moka serve "
+                    "sends live, one JSON object a line, then a ContextEstimate: a "
+                    "past conversation drawn as a live one. Exit 2: not a "
+                    "conversation file; 3: no such file.")
+    replay.add_argument("file", metavar="FILE")
+    schema = commands.add_parser(
+        "schema", help="print what the config takes, and its defaults (JSON)",
+        description="Print, as one JSON object, what moka's config takes and its "
+                    "defaults: server types, built-in tools, a role's defaults, "
+                    "context.toml's keys, sandbox types, name pattern and image, "
+                    "image types.")
+    schema.add_argument("--pretty", action="store_true", help="indented")
     return parser
 
 
@@ -124,6 +138,10 @@ def main():
             return headless.run_project(args)
         if args.command == "shell":
             return headless.run_shell(args)
+        if args.command == "replay":
+            return headless.run_replay(args)
+        if args.command == "schema":
+            return headless.run_schema(args)
         return headless.run_prompt(args)
 
     # A shell opened by moka's /terminal is marked; moka must not nest in it
