@@ -23,6 +23,7 @@ from moka_code.sandbox import (
     containerfile_name,
     containerfile_starter,
     image_present,
+    kept_container,
     run_build,
     runtime_available,
     worker_path,
@@ -68,6 +69,32 @@ def test_build_argv_podman_core_flags(tmp_path):
     assert f"{tmp_path}:/workspace:Z" in argv
     assert "/w/worker.py:/opt/worker.py:ro" in argv
     assert argv[-3:] == ["img", "python3", "/opt/worker.py"]
+
+
+def test_a_command_without_a_tty_is_piped(tmp_path):
+    spec = ContainerSpec("podman", "img")
+    assert build_argv(spec, tmp_path, command=["sh"])[:3] == ["podman", "run", "-it"]
+    argv = build_argv(spec, tmp_path, command=["git", "status"], tty=False)
+    assert argv[:3] == ["podman", "run", "-i"] and argv[-3:] == ["img", "git", "status"]
+
+
+def test_a_kept_container_runs_as_the_tools_and_idles_out(tmp_path):
+    spec = ContainerSpec("podman", "img")
+    name, start, run = kept_container(spec, tmp_path, ["git", "status"])
+    assert name.startswith("moka-kept-")
+    assert start[:5] == ["podman", "run", "-d", "--name", name]
+    tools = build_argv(spec, tmp_path)
+    for flag in ("--rm", "--read-only", "--cap-drop=all", "--network=none", f"{tmp_path}:/workspace:Z"):
+        assert flag in start and flag in tools
+    assert "while sleep 600" in start[-1]
+    assert run[:6] == ["podman", "exec", "-i", "-w", "/workspace", name]
+    assert run[-2:] == ["git", "status"]
+    # The same sandbox and project: the same container, whatever the command.
+    assert kept_container(spec, tmp_path, ["ls"])[0] == name
+    # Another network, image or project: another one.
+    assert kept_container(ContainerSpec("podman", "img", network=True), tmp_path, ["ls"])[0] != name
+    assert kept_container(ContainerSpec("podman", "other"), tmp_path, ["ls"])[0] != name
+    assert kept_container(spec, tmp_path / "x", ["ls"])[0] != name
 
 
 def test_build_argv_docker_default_image(tmp_path):

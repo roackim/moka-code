@@ -326,7 +326,8 @@ def test_project_gives_the_folder_and_makes_it_on_request(tmp_path):
     folder = config / "projects" / key
     code, out = project("--json")
     assert code == 0
-    assert json.loads(out) == {"key": key, "folder": str(folder), "path": str(work.resolve()), "exists": False}
+    assert json.loads(out) == {"key": key, "folder": str(folder), "path": str(work.resolve()), "exists": False,
+                               "sandbox": None}
     assert not folder.exists()
 
     code, out = project("--create", "--json")
@@ -337,6 +338,31 @@ def test_project_gives_the_folder_and_makes_it_on_request(tmp_path):
     project("--create")
     assert 'active = "box"' in (folder / "project.toml").read_text()      # left as it is
     assert project() == (0, f"{folder}\n")
+    assert json.loads(project("--json")[1])["sandbox"] == "box"
+
+
+def test_project_sets_and_clears_its_active_sandbox(tmp_path):
+    import subprocess
+    import sys
+
+    config = tmp_path / "config"
+    work = tmp_path / "work"
+    work.mkdir()
+    (config / "sandboxes").mkdir(parents=True)
+    (config / "sandboxes" / "wrapped.toml").write_text('type = "bubblewrap"\n')
+    env = {**os.environ, "MOKA_CONFIG_DIR": str(config)}
+
+    def project(*flags):
+        done = subprocess.run([sys.executable, "-m", "moka_code.main", "project", "--json", *flags],
+                              cwd=work, env=env, capture_output=True, text=True)
+        return done.returncode, json.loads(done.stdout) if done.stdout else done.stderr
+
+    code, info = project("--sandbox", "wrapped")
+    assert code == 0 and info["sandbox"] == "wrapped" and info["exists"]
+    code, why = project("--sandbox", "nope")
+    assert code == 2 and 'unknown sandbox "nope"' in why
+    assert project()[1]["sandbox"] == "wrapped"
+    assert project("--no-sandbox")[1]["sandbox"] is None
 
 
 def test_shell_runs_in_the_sandbox_or_says_why_not(tmp_path):
@@ -365,3 +391,12 @@ def test_shell_runs_in_the_sandbox_or_says_why_not(tmp_path):
     done = shell("--sandbox", "wrapped", typed='echo "$PWD $MOKA_TERMINAL"; exit 3\n')
     assert done.returncode == 3, done.stderr
     assert done.stdout.split()[0] == "/workspace"
+
+    # One command, its output piped and its exit code moka's.
+    (work / "seen.txt").write_text("here\n")
+    done = shell("--sandbox", "wrapped", "--", "sh", "-c", 'cat seen.txt; echo "$PWD"; exit 4')
+    assert done.returncode == 4, done.stderr
+    assert done.stdout.split() == ["here", "/workspace"]
+    # --keep has nothing to keep in bubblewrap: the same.
+    done = shell("--sandbox", "wrapped", "--keep", "--", "cat", "seen.txt")
+    assert (done.returncode, done.stdout) == (0, "here\n")

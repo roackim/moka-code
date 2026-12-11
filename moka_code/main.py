@@ -56,18 +56,33 @@ def _parser() -> argparse.ArgumentParser:
     project = commands.add_parser(
         "project", help="print this project's folder in moka's config",
         description="Print this project's key and its folder in moka's config "
-                    "(projects/<key>/: its own roles and sandboxes).")
+                    "(projects/<key>/: its own roles and sandboxes); set or clear "
+                    "its active sandbox.")
     project.add_argument("--create", action="store_true",
                          help="make the folder (and its project.toml) when missing")
     project.add_argument("--json", action="store_true",
-                         help='one JSON object: {"key", "folder", "path", "exists"}')
+                         help='one JSON object: {"key", "folder", "path", "exists", "sandbox"}')
+    active = project.add_mutually_exclusive_group()
+    active.add_argument("--sandbox", metavar="NAME",
+                        help="make this the project's active sandbox (its tools run there "
+                             "unless a command says otherwise)")
+    active.add_argument("--no-sandbox", action="store_true",
+                        help="clear the project's active sandbox")
     shell = commands.add_parser(
         "shell", help="open a shell in a sandbox, where its tools run",
         description="Replace moka with an interactive shell in a sandbox of this "
                     "project (same mounts, network and limits as its tools; /terminal "
-                    "in the TUI). Exit 2: no such sandbox, or it is not ready.")
+                    "in the TUI), or with one command. Exit 2: no such sandbox, or it "
+                    "is not ready.")
     shell.add_argument("--sandbox", metavar="NAME",
                        help="the sandbox (default: the project's active one)")
+    shell.add_argument("--keep", action="store_true",
+                       help="podman, docker: run the command in a container kept for the "
+                            "sandbox (started when none runs; it stops itself after 10 "
+                            "minutes unused)")
+    shell.add_argument("run", nargs=argparse.REMAINDER, metavar="-- COMMAND",
+                       help="run this command instead of a shell, without a TTY; its exit "
+                            "code is moka's")
     return parser
 
 

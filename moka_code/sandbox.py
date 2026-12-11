@@ -88,12 +88,14 @@ def worker_path() -> Path:
 
 
 def _container_argv(spec: ContainerSpec, workspace: str, worker: str,
-                    interpreter: str, command: Optional[list[str]] = None) -> list[str]:
+                    interpreter: str, command: Optional[list[str]] = None,
+                    tty: bool = True) -> list[str]:
     argv = [
         spec.runtime, "run",
         # Pipe stdio; never -t for the worker (a TTY corrupts framing). An
-        # interactive ``command`` (``/terminal``) does get a TTY.
-        "-it" if command else "-i",
+        # interactive ``command`` (``/terminal``) does get a TTY, unless ``tty``
+        # is off (one command, its output piped: ``moka shell -- CMD``).
+        "-it" if command and tty else "-i",
         "--rm",
         "-w", "/workspace",
         "--read-only",
@@ -191,6 +193,7 @@ def build_argv(
     *,
     interpreter: str | None = None,
     command: Optional[list[str]] = None,
+    tty: bool = True,
 ) -> list[str]:
     """Build the runtime command line for ``spec``.
 
@@ -198,7 +201,8 @@ def build_argv(
     runtimes mirror the image-injection model (the host's ``worker.py`` is
     mounted read-only).  The launcher only has to produce a stdio pipe.
     ``command`` replaces the worker with an interactive program (same mounts,
-    network and limits), for ``/terminal``.
+    network and limits), for ``/terminal``; with ``tty`` off, a container
+    gives it no TTY (its output piped).
     """
     workspace = str(Path(workspace).resolve())
     worker = str(Path(worker).resolve()) if worker is not None else str(worker_path())
@@ -210,7 +214,7 @@ def build_argv(
         # ``python3`` is present on python:* images and on any base with the
         # distro python3 package; ``python`` is not guaranteed outside python:*.
         return _container_argv(
-            spec, workspace, worker, interpreter or "python3", command,
+            spec, workspace, worker, interpreter or "python3", command, tty,
         )
 
     if spec.runtime == "bubblewrap":
@@ -231,6 +235,34 @@ def shell_argv(spec: ContainerSpec, workspace: str | Path) -> list[str]:
     else:
         shell = ["/bin/sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"]
     return build_argv(spec, workspace, command=shell)
+
+
+#: A kept container stops itself once unused for this long (seconds; it checks
+#: as often).
+KEPT_IDLE = 600
+#: Touched by each command run in a kept container; its idle loop removes it.
+_KEPT_MARK = "/tmp/.moka-used"
+
+
+def kept_container(spec: ContainerSpec, workspace: str | Path,
+                   command: list[str]) -> tuple[str, list[str], list[str]]:
+    """``(name, start, run)`` to run ``command`` in a container kept for this
+    sandbox and project (podman, docker): ``start`` starts it, detached, with
+    the same mounts, network and limits as the tools; ``run`` runs ``command``
+    in it (``exec``). The name follows what it runs: a sandbox file changed, a
+    new container. It stops itself (and is removed) after ``KEPT_IDLE``
+    seconds with no command; nothing has to stop it.
+    """
+    import hashlib
+
+    idle = (f"touch {_KEPT_MARK}; while sleep {KEPT_IDLE}; do "
+            f"[ -e {_KEPT_MARK} ] || exit 0; rm -f {_KEPT_MARK}; done")
+    start = build_argv(spec, workspace, command=["sh", "-c", idle], tty=False)
+    name = "moka-kept-" + hashlib.sha256("\0".join(start).encode()).hexdigest()[:16]
+    start[2:3] = ["-d", "--name", name]       # ``run -i`` → ``run -d --name``
+    run = [spec.runtime, "exec", "-i", "-w", "/workspace", name,
+           "sh", "-c", f'touch {_KEPT_MARK}; exec "$@"', "sh", *command]
+    return name, start, run
 
 
 def runtime_available(spec: ContainerSpec) -> bool:
@@ -728,4 +760,6 @@ __all__ = [
     "containerfile_starter",
     "SandboxProcess",
     "SandboxTransport",
+    "kept_container",
+    "KEPT_IDLE",
 ]
