@@ -17,7 +17,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("-r", "--resume", action="store_true",
                         help="pick a saved session of this project to resume")
     parser.add_argument("-V", "--version", action="version", version=f"moka {__version__}")
-    commands = parser.add_subparsers(dest="command", metavar="{list,prompt,serve,check,project}")
+    commands = parser.add_subparsers(dest="command", metavar="{list,prompt,serve,check,project,shell}")
 
     listing = commands.add_parser(
         "list", help="print what can be chosen (one name per line)",
@@ -61,6 +61,13 @@ def _parser() -> argparse.ArgumentParser:
                          help="make the folder (and its project.toml) when missing")
     project.add_argument("--json", action="store_true",
                          help='one JSON object: {"key", "folder", "path", "exists"}')
+    shell = commands.add_parser(
+        "shell", help="open a shell in a sandbox, where its tools run",
+        description="Replace moka with an interactive shell in a sandbox of this "
+                    "project (same mounts, network and limits as its tools; /terminal "
+                    "in the TUI). Exit 2: no such sandbox, or it is not ready.")
+    shell.add_argument("--sandbox", metavar="NAME",
+                       help="the sandbox (default: the project's active one)")
     return parser
 
 
@@ -100,6 +107,8 @@ def main():
             return headless.run_check(args)
         if args.command == "project":
             return headless.run_project(args)
+        if args.command == "shell":
+            return headless.run_shell(args)
         return headless.run_prompt(args)
 
     # A shell opened by moka's /terminal is marked; moka must not nest in it

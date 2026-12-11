@@ -337,3 +337,31 @@ def test_project_gives_the_folder_and_makes_it_on_request(tmp_path):
     project("--create")
     assert 'active = "box"' in (folder / "project.toml").read_text()      # left as it is
     assert project() == (0, f"{folder}\n")
+
+
+def test_shell_runs_in_the_sandbox_or_says_why_not(tmp_path):
+    """``moka shell``: the process becomes the sandbox's shell; no sandbox, an
+    unknown one: exit 2, the reason on stderr."""
+    import shutil
+    import subprocess
+    import sys
+
+    config = tmp_path / "config"
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {**os.environ, "MOKA_CONFIG_DIR": str(config)}
+
+    def shell(*flags, typed=""):
+        return subprocess.run([sys.executable, "-m", "moka_code.main", "shell", *flags],
+                              cwd=work, env=env, input=typed, capture_output=True, text=True)
+
+    done = shell()
+    assert done.returncode == 2 and "no sandbox: pass --sandbox NAME" in done.stderr
+    done = shell("--sandbox", "nope")
+    assert done.returncode == 2 and 'unknown sandbox "nope"' in done.stderr
+    if not shutil.which("bwrap"):
+        pytest.skip("no bubblewrap")
+    (config / "sandboxes" / "wrapped.toml").write_text('type = "bubblewrap"\n')
+    done = shell("--sandbox", "wrapped", typed='echo "$PWD $MOKA_TERMINAL"; exit 3\n')
+    assert done.returncode == 3, done.stderr
+    assert done.stdout.split()[0] == "/workspace"

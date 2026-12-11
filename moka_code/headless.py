@@ -380,6 +380,42 @@ def run_project(args) -> int:
     return 0
 
 
+def run_shell(args) -> int:
+    """``moka shell``: this process becomes a shell in the sandbox (``--sandbox``,
+    else the project's active one), as ``/terminal`` opens one. Marked with
+    ``MOKA_TERMINAL``, so a moka started in it does not nest."""
+    from moka_code import projects
+    from moka_code.harness.harness import _sandbox_problem
+    from moka_code.sandbox import shell_argv
+
+    workspace = os.getcwd()
+    try:
+        _prepare(workspace)
+        errors: list[str] = []
+        project = projects.load_project(workspace, errors)
+        name = args.sandbox or projects._read_meta(workspace, []).get("active")
+        if not name:
+            raise SetupError("no sandbox: pass --sandbox NAME")
+        entry = project.sandboxes.get(name)
+        if entry is None:
+            why = next((e for e in errors if f"'{name}'" in e), None)
+            raise SetupError(f'unknown sandbox "{name}"' + (f": {why}" if why else ""))
+        spec = entry.to_spec()
+        problem = _sandbox_problem(spec, name)
+        if problem:
+            raise SetupError(f"sandbox {name}: {problem}")
+    except SetupError as exc:
+        _say(str(exc))
+        return 2
+    argv = shell_argv(spec, workspace)
+    env = {**os.environ, "MOKA_TERMINAL": str(os.getpid())}
+    try:
+        os.execvpe(argv[0], argv, env)
+    except OSError as exc:
+        _say(f"{argv[0]}: {exc.strerror}")
+        return 127
+
+
 # -- the conversation: setup, saving, closing ------------------------------------
 
 def _read_conversation(path: str):
