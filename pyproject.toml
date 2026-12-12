@@ -73,3 +73,6 @@ vulture = "*"
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
+# In parallel, one worker a core (pytest-xdist): 38 s -> 6 s. `-n 0` runs in one
+# process (a debugger, `-x` on the first failure in order).
+addopts = "-n auto"
