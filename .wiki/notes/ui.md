@@ -119,9 +119,12 @@ atomically) is shared by `/export`, `/import` and autosave
 - `chatTUI.session_path` is where the current conversation is saved;
   `new_session()` picks a fresh path at startup, `/clear` and `/import` (the
   previous file stays).
-- `save_session()` runs after every generation (worker `finally`) and on exit;
-  it skips an empty history and keeps the `context.sessions` most recent
-  (default 10; `0` = never saved) via `sessions.prune`. Image references are
+- `save_session()` runs at each step (`Harness.on_change`: an entry added, a
+  tool call started; it writes `Harness.saved_history()`, where a running call
+  is answered as interrupted), after every generation (worker `finally`) and
+  on exit; it skips an empty history and keeps the `context.sessions` most
+  recent (default 10; `0` = never saved) via `sessions.prune`, at turn ends
+  only. Image references are
   saved as references (`/export` embeds them).
 - `/session` opens the search picker (this project's sessions, newest first;
   the current one, once saved, tagged `active`; row = the session's `title`,

@@ -181,7 +181,10 @@ ends):
   -32601 (unknown method), -32602 (bad params) or 1 (not possible now:
   nothing to approve, nothing running).
 
-`--save` is written after every turn and when the process ends. Closing stdin
+`--save` is written at each step (your message, each model reply, each tool
+call started and answered), after every turn and when the process ends. A
+call running when the process dies is saved answered as interrupted, so
+`resume` does not run it again. Closing stdin
 stops the turn, kills its commands, saves and exits 0; SIGINT / SIGTERM do
 the same and exit 130 / 143. stdin must be a pipe: a file would end at once.
 

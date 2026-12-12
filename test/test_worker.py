@@ -59,7 +59,69 @@ def test_write_creates_parents(tmp_path):
     assert (tmp_path / "nested" / "f.txt").read_text() == "data"
 
 
+def test_write_replaces_the_file_whole_or_not_at_all(tmp_path, monkeypatch):
+    """The content goes to a temporary file renamed over the target: a write
+    that fails part way leaves the old file, and no temporary file."""
+    import os
+    target = tmp_path / "f.txt"
+    target.write_text("old")
+
+    def broken(fd):
+        raise OSError("disk full")
+    monkeypatch.setattr(os, "fsync", broken)
+
+    with pytest.raises(ToolError):
+        write("f.txt", "new", cwd=tmp_path)
+    assert target.read_text() == "old"
+    assert [p.name for p in tmp_path.iterdir()] == ["f.txt"]
+
+
+def test_write_keeps_the_permissions_and_the_symlink(tmp_path):
+    script = tmp_path / "run.sh"
+    script.write_text("echo a\n")
+    script.chmod(0o751)
+    (tmp_path / "link.sh").symlink_to("run.sh")
+
+    write("link.sh", "echo b\n", cwd=tmp_path)
+
+    assert (tmp_path / "link.sh").is_symlink()
+    assert script.read_text() == "echo b\n"
+    assert script.stat().st_mode & 0o777 == 0o751
+
+
+def test_write_keeps_a_crlf_file_crlf(tmp_path):
+    (tmp_path / "f.txt").write_bytes(b"a\r\nb\r\n")
+
+    write("f.txt", "x\ny\n", cwd=tmp_path)
+
+    assert (tmp_path / "f.txt").read_bytes() == b"x\r\ny\r\n"
+
+
+def test_write_writes_a_new_file_as_given(tmp_path):
+    write("f.txt", "a\r\nb\n", cwd=tmp_path)
+
+    assert (tmp_path / "f.txt").read_bytes() == b"a\r\nb\n"
+
+
 # --- edit ------------------------------------------------------------------
+
+def test_edit_keeps_a_crlf_file_crlf(tmp_path):
+    (tmp_path / "f.txt").write_bytes(b"a\r\nb\r\nc\r\n")
+
+    message = edit("f.txt", "a\nb", "A\nB\nB2", cwd=tmp_path)
+
+    assert message.startswith("[OK]")
+    assert (tmp_path / "f.txt").read_bytes() == b"A\r\nB\r\nB2\r\nc\r\n"
+
+
+def test_edit_leaves_the_untouched_lines_of_a_mixed_file_as_they_are(tmp_path):
+    (tmp_path / "f.txt").write_bytes(b"a\r\nb\nc\n")
+
+    message = edit("f.txt", "b", "B", cwd=tmp_path)
+
+    assert message.startswith("[OK]")
+    assert (tmp_path / "f.txt").read_bytes() == b"a\r\nB\nc\n"
+
 
 def test_edit_round_trip(tmp_path):
     (tmp_path / "f.py").write_text("def foo():\n    pass\n")

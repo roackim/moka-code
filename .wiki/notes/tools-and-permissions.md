@@ -26,6 +26,14 @@ Five tools, declared in `tools.py` (schemas); the first four have bodies in `wor
 | `bash` | Run a shell command in the workspace |
 | `ask` | Ask the user a question (answered by the harness, never by a transport) |
 
+`write` and `edit` replace the file through a temporary file in the same
+folder, synced and renamed over it (`worker._replace_file`): the file is the
+old one or the new one, whatever stops the write. The old file's permission
+bits carry over; a symlink's target is the file replaced; a non-regular file
+(a device) is written in place. A file in CRLF only stays CRLF: `edit`
+patches it in `\n` (as `read` shows it) and writes it back in CRLF, `write`
+turns bare `\n` into CRLF; a mixed file is patched as it is.
+
 **MCP tools.** Configured MCP servers add tools at runtime as
 `<server>__<tool>`; they are ordinary `RegisteredTool`s bound to that server's
 `McpTransport`, so the registry/permission/execution path is unchanged. A role

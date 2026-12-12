@@ -41,7 +41,10 @@ def write(path: str | os.PathLike, role: str, history: History,
 def _write_data(path: Path, data: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    with open(tmp, "w", encoding="utf-8") as stream:
+        stream.write(json.dumps(data, indent=2, ensure_ascii=False))
+        stream.flush()
+        os.fsync(stream.fileno())   # on disk before it replaces the old one
     os.replace(tmp, path)
 
 

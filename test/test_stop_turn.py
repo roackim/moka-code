@@ -167,3 +167,29 @@ def test_killing_one_command_answers_it_and_the_turn_goes_on(tmp_path):
     assert "started" in tool_msg["content"]                  # the output so far
     assert len(requests) == 2                                # the turn went on
     assert harness.running_tools() == []
+
+
+def test_a_session_saved_while_a_call_runs_answers_it_as_interrupted(tmp_path):
+    """Saved at each step: a crash during a call leaves a session where the
+    call is answered (it may have partly run, so ``resume`` must not run it
+    again) and the steps before it are kept."""
+    harness = _harness(tmp_path, {"bash": "yes"}, ("bash", {"command": "sleep 30"}))
+    saved = []
+    harness.on_change = lambda: saved.append(
+        [dict(m) for m in harness.saved_history()])
+
+    async def scenario():
+        await _stop_after(harness, 1.0)
+
+    asyncio.run(scenario())
+
+    roles = [[m["role"] for m in snapshot if m["role"] != "system"] for snapshot in saved]
+    assert roles[0] == ["user"]                         # the message, at once
+    assert roles[1] == ["user", "assistant"]            # the round, its call unanswered
+    running = next(s for s in saved if s[-1]["role"] == "tool")
+    assert running[-1]["tool_call_id"] == "c1"
+    assert "INTERRUPTED" in running[-1]["content"]
+    assert running[-1]["outcome"] == "stopped"
+    # Once stopped, the real answer replaces it.
+    assert "CANCELLED" in saved[-1][-1]["content"]
+    assert harness.saved_history() is harness.history

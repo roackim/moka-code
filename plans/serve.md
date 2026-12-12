@@ -82,9 +82,12 @@ idle starts one (its `BackgroundDone` comes first), as in the TUI.
 
 ## Saving
 
-`--save FILE` is written after every turn and on exit (atomically, images
-embedded). Without `--save` nothing is kept. A crashed process loses at most
-the running turn; the driver restarts it with `--load FILE`.
+`--save FILE` is written at each step (a history entry added, a tool call
+started), after every turn and on exit (atomically, images embedded). Without
+`--save` nothing is kept. A crashed process loses at most the model reply
+streaming; a tool call running then is saved answered as interrupted
+(`Harness.saved_history`), so `resume` does not run it again. The driver
+restarts it with `--load FILE`.
 
 ## Ending
 

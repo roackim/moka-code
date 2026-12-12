@@ -103,6 +103,10 @@ class Harness:
     agents_md_error: Optional[str] = None
     # Tool names never offered to the model (see ``__init__``).
     hidden_tools: frozenset = frozenset()
+    # Called whenever what a saved session holds (``saved_history``) changes:
+    # an entry joins history, a tool call starts. Set by whoever saves the
+    # conversation, so a crash loses at most the reply streaming.
+    on_change = None
 
     def __init__(self, workspace_path: str | None = None,
                  transport: Optional[ToolTransport] = None,
@@ -543,8 +547,27 @@ class Harness:
             **kwargs
         }
         self.history.append(msg)
-
+        self._changed()
         return msg_id
+
+    def _changed(self) -> None:
+        if self.on_change is not None:
+            self.on_change()
+
+    def saved_history(self) -> List[Dict[str, Any]]:
+        """History as a saved session holds it: as it is, and while a tool
+        call runs, a stopped answer to it. A session read back after moka died
+        during a call then does not run that call again (``resume``): it may
+        have done part of its work. A call not started yet stays unanswered."""
+        running = getattr(self, "_running_tool", None)
+        if running is None:
+            return self.history
+        return self.history + [{
+            "id": uuid.uuid4().hex[:8], "role": "tool", "tool_call_id": running.id,
+            "content": "[INTERRUPTED] moka stopped while this tool call ran; it may "
+                       "have done part of its work. Check before running it again.",
+            "outcome": "stopped",
+        }]
 
     def _answer_call(self, call_id: str, name: str, outcome: str, text: str,
                      output: Optional[str] = None, **facts) -> events.ToolResult:
@@ -1432,6 +1455,7 @@ class Harness:
                 # ``cancel_tool`` (the user kills just this call).
                 running = RunningTool(tool_call_id, tool_name, args, time.monotonic(), task)
                 self._running_tool = running
+                self._changed()
                 yield events.ToolStarted(id=tool_call_id, name=tool_name)
                 while not task.done():
                     try:
@@ -1804,6 +1828,7 @@ class Harness:
                 msg["origin"] = {"type": self.endpoint.type,
                                  "model": self.endpoint.selected_model}
                 self.history.append(msg)
+                self._changed()
                 # The server's count already holds this reply.
                 if getattr(self, "_usage_at", None) == len(self.history) - 1:
                     self._usage_at = len(self.history)

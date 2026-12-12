@@ -23,6 +23,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -367,6 +368,9 @@ def write(path: str, content: str, *, cwd: Path | str) -> str:
     """
     Write file content (creates or overwrites).
 
+    An existing file written with CRLF line endings only keeps them: ``content``
+    with bare ``\n`` is written with ``\r\n``.
+
     Args:
         path: File path relative to ``cwd`` or absolute
         content: Content to write
@@ -384,11 +388,62 @@ def write(path: str, content: str, *, cwd: Path | str) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        target.write_text(content, encoding='utf-8')
+        if "\r" not in content and _is_crlf(_read_raw(target)):
+            content = content.replace("\n", "\r\n")
+        _replace_file(target, content)
         byte_count = len(content.encode('utf-8'))
         return f"[OK] Wrote {byte_count} bytes to {path}"
     except Exception as e:
         raise ToolError(f"Error writing file: {e}")
+
+
+def _read_raw(target: Path) -> str:
+    """The file's text with its line endings as they are ("" when it is missing
+    or not UTF-8 text)."""
+    try:
+        with open(target, encoding="utf-8", newline="") as stream:
+            return stream.read()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def _is_crlf(text: str) -> bool:
+    """Every line of ``text`` ends with CRLF (and it has at least one)."""
+    return "\r\n" in text and text.count("\n") == text.count("\r\n")
+
+
+def _replace_file(target: Path, content: str) -> None:
+    """Write ``content`` to ``target`` through a temporary file in the same
+    folder, renamed over it once complete and synced: the file is the old one
+    or the new one, never a part of either, whatever stops the write (a crash,
+    a killed worker, a full disk). The old file's permission bits carry
+    over. Something other than a regular file (a device, a pipe) is written
+    in place: replacing it would remove it."""
+    try:
+        info = target.stat()
+    except FileNotFoundError:
+        info = None
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        with open(target, "w", encoding="utf-8", newline="") as stream:
+            stream.write(content)
+        return
+    tmp = target.with_name(f".{target.name}.{os.urandom(4).hex()}.tmp")
+    # Mode 0o666 under the umask, as a new file gets from ``open``.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if info is not None:
+            os.chmod(tmp, stat.S_IMODE(info.st_mode))
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def edit_patch(path: str, search: str, replace: str) -> PatchBlock:
@@ -450,13 +505,28 @@ def edit(path: str, search: str, replace: str, *, cwd: Path | str) -> str:
         current_content = read(patch.filename, cwd=cwd)
     except ToolError as e:
         raise ToolError(f"Cannot read file for editing: {e}")
+    if not isinstance(current_content, str):
+        raise ToolError(f"Cannot read file for editing: {path} is an image")
+    # ``read`` turns every line ending into ``\n``, as the model sees the file.
+    # A file in CRLF only is patched so and written back in CRLF; any other
+    # (mixed, lone CR) is patched as it is, so the lines the edit does not
+    # touch keep their endings.
+    raw = _read_raw(_resolve(patch.filename, cwd))
+    crlf = _is_crlf(raw)
+    if raw and not crlf:
+        current_content = raw
 
     # Apply patch
     new_content, message = apply_patch(current_content, patch)
 
     # If successful, write back
     if message.startswith('[OK]'):
-        write(patch.filename, new_content, cwd=cwd)
+        if crlf:
+            new_content = new_content.replace("\r\n", "\n").replace("\n", "\r\n")
+        try:
+            _replace_file(_resolve(patch.filename, cwd), new_content)
+        except Exception as e:
+            raise ToolError(f"Error writing file: {e}")
 
     return message
 

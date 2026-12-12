@@ -546,6 +546,8 @@ class Conversation:
         self.ready = ready          # the ``events.Ready`` sent first
         self.save_path = save
         self.title = title
+        # Saved at each step, not only when a turn ends (``Harness.on_change``).
+        harness.on_change = self.save
 
     @classmethod
     async def open(cls, args, workspace: str, hidden_tools: frozenset) -> "Conversation":
@@ -586,7 +588,7 @@ class Conversation:
             return True
         harness = self.harness
         try:
-            sessions.write(self.save_path, harness.role.name, images.embed(harness.history),
+            sessions.write(self.save_path, harness.role.name, images.embed(harness.saved_history()),
                            harness.endpoint.selected_model, self.title)
             return True
         except (OSError, ValueError) as exc:

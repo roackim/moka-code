@@ -120,6 +120,9 @@ class chatTUI(ChatActionHandlers):
         self.agent = agent
         if hasattr(agent, "on_background_done"):
             agent.on_background_done = self.on_background_done
+        if hasattr(agent, "on_change"):
+            # Saved at each step; the session list is pruned at turn ends.
+            agent.on_change = lambda: self.save_session(prune=False)
         # One-time note on the banner (the pre-rename config folder was moved).
         self._migration_notice = migration_notice
         # ``moka --resume``: open the /session picker once the UI is up.
@@ -921,14 +924,16 @@ class chatTUI(ChatActionHandlers):
         if submit:
             on_done(text)
 
-    def save_session(self) -> None:
+    def save_session(self, prune: bool = True) -> None:
         """Save the conversation to its session file (``context.sessions``
-        most recent kept per project; 0 = never saved; never in private mode). Best effort: a failed
-        save is logged, never raised into the UI."""
+        most recent kept per project, pruned when ``prune``; 0 = never saved;
+        never in private mode). Best effort: a failed save is logged, never
+        raised into the UI."""
         from moka_code.harness import sessions
 
         keep = settings.config.context_sessions
-        history = getattr(self.agent, "history", None) or []
+        saved = getattr(self.agent, "saved_history", None)
+        history = (saved() if callable(saved) else getattr(self.agent, "history", None)) or []
         # Notices alone (a sandbox or role at startup) are no conversation:
         # saving them would push a real session out of the ``keep`` most recent.
         if (keep <= 0 or self.session_path is None
@@ -940,7 +945,8 @@ class chatTUI(ChatActionHandlers):
             role = getattr(getattr(self.agent, "role", None), "name", "agent")
             model = getattr(getattr(self.agent, "endpoint", None), "selected_model", None)
             sessions.write(self.session_path, role, history, model, self.session_title)
-            sessions.prune(workspace, keep)
+            if prune:
+                sessions.prune(workspace, keep)
         except Exception:
             logging.getLogger("tui").warning("Could not save the session", exc_info=True)
 
