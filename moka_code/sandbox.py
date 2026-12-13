@@ -70,6 +70,11 @@ class ContainerSpec:
     image: Optional[str] = None
     network: bool = False
     run_args: tuple[str, ...] = ()
+    #: In place of moka's own flags (``default_base_args``), when set: what the
+    #: tools see and how they are kept in, the user's whole. moka still adds
+    #: what it needs to work (the worker, the workspace, the network switch).
+    #: An argument ``$NAME`` is the host's variable (empty when unset).
+    base_args: Optional[tuple[str, ...]] = None
     dockerfile: Optional[str] = None
     #: Environment note sent to the model with the sandbox notice (never the
     #: system prompt: the sandbox can change mid-conversation and would then
@@ -87,6 +92,50 @@ def worker_path() -> Path:
     return Path(__file__).with_name("worker.py")
 
 
+_CONTAINER_BASE = (
+    "-w", "/workspace",
+    "--read-only",
+    "--tmpfs", "/tmp",
+    "--cap-drop=all",
+    "--security-opt", "no-new-privileges",
+)
+
+
+def default_base_args(runtime: str) -> list[str]:
+    """moka's own flags for a ``runtime`` sandbox, before the user's: what the
+    tools see and how they are kept in (``base_args`` replaces them). Host
+    variables are written ``$NAME`` (``base_args`` expands them)."""
+    if runtime in CONTAINER_RUNTIMES:
+        return list(_CONTAINER_BASE)
+    if runtime == "bubblewrap":
+        argv = [
+            "--die-with-parent",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-cgroup-try",
+            # Start from nothing: the host environment (API keys, venv paths) must
+            # not leak in. /tmp is a tmpfs, so it doubles as the scratch HOME.
+            "--clearenv",
+            "--setenv", "HOME", "/tmp",
+            "--setenv", "TMPDIR", "/tmp",
+            "--setenv", "PATH", _BUBBLEWRAP_PATH,
+        ]
+        for name in _BUBBLEWRAP_PASSTHROUGH_ENV:
+            argv += ["--setenv", name, f"${name}"]
+        for path in ("/usr", "/lib", "/lib64", "/bin", "/etc"):
+            if Path(path).exists():
+                argv += ["--ro-bind", path, path]
+        argv += ["--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev"]
+        return argv
+    return []
+
+
+def _expanded(args: tuple[str, ...]) -> list[str]:
+    """``base_args`` as run: ``$NAME`` is the host's variable, empty when unset."""
+    return [os.environ.get(arg[1:], "") if re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", arg) else arg for arg in args]
+
+
 def _container_argv(spec: ContainerSpec, workspace: str, worker: str,
                     interpreter: str, command: Optional[list[str]] = None,
                     tty: bool = True) -> list[str]:
@@ -97,11 +146,7 @@ def _container_argv(spec: ContainerSpec, workspace: str, worker: str,
         # is off (one command, its output piped: ``moka shell -- CMD``).
         "-it" if command and tty else "-i",
         "--rm",
-        "-w", "/workspace",
-        "--read-only",
-        "--tmpfs", "/tmp",
-        "--cap-drop=all",
-        "--security-opt", "no-new-privileges",
+        *(_expanded(spec.base_args) if spec.base_args is not None else _CONTAINER_BASE),
     ]
     if not spec.network:
         argv.append("--network=none")
@@ -136,30 +181,33 @@ def _bubblewrap_interpreter() -> str:
     return sys.executable
 
 
+def _without_unset(argv: list[str]) -> list[str]:
+    """moka's defaults as run: a host variable passed on only when it is set
+    (``--setenv NAME $NAME`` dropped otherwise), the others expanded."""
+    out: list[str] = []
+    at = 0
+    while at < len(argv):
+        if argv[at] == "--setenv" and at + 2 < len(argv) and argv[at + 2].startswith("$"):
+            name = argv[at + 2][1:]
+            if name in os.environ:
+                out += ["--setenv", argv[at + 1], os.environ[name]]
+            at += 3
+            continue
+        out.append(argv[at])
+        at += 1
+    return out
+
+
 def _bubblewrap_argv(spec: ContainerSpec, workspace: str, worker: str,
                      interpreter: str, command: Optional[list[str]] = None) -> list[str]:
-    argv = [
-        "bwrap",
-        "--die-with-parent",
-        "--unshare-pid",
-        "--unshare-ipc",
-        "--unshare-uts",
-        "--unshare-cgroup-try",
-        # Start from nothing: the host environment (API keys, venv paths) must
-        # not leak in. /tmp is a tmpfs, so it doubles as the scratch HOME.
-        "--clearenv",
-        "--setenv", "HOME", "/tmp",
-        "--setenv", "TMPDIR", "/tmp",
-        "--setenv", "PATH", _BUBBLEWRAP_PATH,
-    ]
-    for name in _BUBBLEWRAP_PASSTHROUGH_ENV:
-        if name in os.environ:
-            argv += ["--setenv", name, os.environ[name]]
+    argv = ["bwrap"]
+    if spec.base_args is not None:
+        argv += _expanded(spec.base_args)
+    else:
+        # moka's own (default_base_args), with the host's variables only when set.
+        argv += _without_unset(default_base_args("bubblewrap"))
     if not spec.network:
         argv.append("--unshare-net")
-    for path in ("/usr", "/lib", "/lib64", "/bin", "/etc"):
-        if Path(path).exists():
-            argv += ["--ro-bind", path, path]
 
     # If the interpreter lives outside the bound system dirs (a venv/pixi
     # python), bind its prefixes too so it can actually start.
@@ -175,9 +223,6 @@ def _bubblewrap_argv(spec: ContainerSpec, workspace: str, worker: str,
         "--dir", "/opt",
         "--ro-bind", worker, "/opt/worker.py",
         "--bind", workspace, "/workspace",
-        "--tmpfs", "/tmp",
-        "--proc", "/proc",
-        "--dev", "/dev",
         "--chdir", "/workspace",
         # Last, so the user can override anything above.
         *spec.run_args,

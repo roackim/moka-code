@@ -93,6 +93,9 @@ context, debug, servers, mcp): it writes the commented template.
     sandbox file) is what `image` is built from.
 - Other keys: `description` (picker), `network` (default false), `run_args`
   (runtime flags appended last; bind sources must already exist on the host),
+  `base_args` (in place of moka's own flags, what the tools see and how they
+  are kept in; moka still adds the worker, the workspace and the network
+  switch; `"$NAME"` is the host's variable),
   `instructions` (told to the model while the sandbox is active). No other key.
 - For a new sandbox, ask me to run `/sandbox create <name> <type> [global|local]`:
   it writes a commented starter for that type, which you then edit. For a

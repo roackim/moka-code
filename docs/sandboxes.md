@@ -82,7 +82,11 @@ A sandbox file can set:
 - `description`: text shown in the picker
 - `image` and `dockerfile`: container image and build recipe
 - `network`: allow networking; off by default
-- `run_args`: extra runtime arguments
+- `run_args`: extra runtime arguments, added last
+- `base_args`: in place of moka's own flags (what the tools see, how they are
+  kept in: bubblewrap's `--ro-bind /usr /usr`…, a container's `--read-only`…);
+  moka still adds the worker, the workspace and the network switch. An argument
+  `"$NAME"` is the host's variable (empty when unset)
 - `instructions`: guidance sent to the model while this sandbox is active
 
 For container sandboxes, `/sandbox build` builds the image. moka never builds an

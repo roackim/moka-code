@@ -21,6 +21,7 @@ from moka_code.sandbox import (
     build_argv,
     build_command,
     containerfile_name,
+    default_base_args,
     containerfile_starter,
     image_present,
     kept_container,
@@ -596,3 +597,35 @@ def test_a_reply_over_the_pipe_limit_fails_fast(tmp_path, monkeypatch):
         assert proc.running is False
 
     _run(scenario())
+
+
+def test_base_args_replace_mokas_own_flags_bubblewrap(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOKA_TEST_VAR", "seen")
+    spec = ContainerSpec("bubblewrap", base_args=("--ro-bind", "/usr", "/usr", "--setenv", "X", "$MOKA_TEST_VAR", "--setenv", "Y", "$MOKA_UNSET_VAR"))
+    argv = build_argv(spec, tmp_path, worker="/w/worker.py", interpreter="/usr/bin/python3")
+    # Its own, in place of moka's: no --clearenv, no /etc; "$NAME" the host's variable.
+    assert "--clearenv" not in argv and "/etc" not in argv
+    assert argv[1:4] == ["--ro-bind", "/usr", "/usr"]
+    assert argv[argv.index("X") + 1] == "seen"
+    assert argv[argv.index("Y") + 1] == ""
+    # What moka needs, still there: the network switch, the worker, the workspace.
+    assert "--unshare-net" in argv
+    assert argv[argv.index("--dir") + 1] == "/opt"
+    assert "/opt/worker.py" in argv and "/workspace" in argv
+    assert argv[-2:] == ["/usr/bin/python3", "/opt/worker.py"]
+
+
+def test_base_args_replace_mokas_own_flags_container(tmp_path):
+    spec = ContainerSpec("podman", image="img", base_args=("--memory", "4g"), run_args=("--pids-limit", "9"))
+    argv = build_argv(spec, tmp_path, worker="/w/worker.py")
+    assert argv[:4] == ["podman", "run", "-i", "--rm"]
+    assert argv[4:6] == ["--memory", "4g"]
+    assert "--read-only" not in argv and "--cap-drop=all" not in argv
+    assert "--network=none" in argv
+    assert argv.index("--pids-limit") > argv.index("--memory")
+    assert argv[-3:] == ["img", "python3", "/opt/worker.py"]
+
+
+def test_default_base_args_are_what_moka_runs_without_them(tmp_path):
+    with_defaults = build_argv(ContainerSpec("podman", image="img", base_args=tuple(default_base_args("podman"))), tmp_path, worker="/w")
+    assert with_defaults == build_argv(ContainerSpec("podman", image="img"), tmp_path, worker="/w")

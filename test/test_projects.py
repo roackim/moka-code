@@ -394,3 +394,15 @@ def test_no_moved_note_once_this_project_has_its_own_locals(config_dir, workspac
     _write("local", workspace, "mine", 'type = "bubblewrap"\n')
 
     assert projects.moved_project_notes(workspace) == []
+
+
+def test_base_args_load_and_reach_the_spec(config_dir, workspace):
+    _write("local", workspace, "mine", 'type = "bubblewrap"\nbase_args = ["--ro-bind", "/usr", "/usr"]\n')
+    _write("local", workspace, "plain", 'type = "bubblewrap"\n')
+    _write("local", workspace, "bad", 'type = "bubblewrap"\nbase_args = "x"\n')
+    errors: list[str] = []
+    project = projects.load_project(workspace, errors)
+    assert project.sandboxes["mine"].to_spec().base_args == ("--ro-bind", "/usr", "/usr")
+    # None set: moka's own.
+    assert project.sandboxes["plain"].to_spec().base_args is None
+    assert any("base_args must be a list of strings" in e for e in errors)

@@ -43,7 +43,7 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 #: Files whose stem starts with one of these are ignored (hidden/meta).
 _HIDDEN_PREFIXES = ("_", ".")
 _SANDBOX_KEYS = frozenset(
-    {"type", "description", "image", "dockerfile", "network", "run_args", "instructions"}
+    {"type", "description", "image", "dockerfile", "network", "run_args", "base_args", "instructions"}
 )
 #: Retired keys -> what replaces them. A sandbox still using one is reported and
 #: skipped (moka never rewrites a user's file).
@@ -66,6 +66,10 @@ type = "bubblewrap"
 #   # bind extra host paths; the source MUST already exist, e.g.
 #   "--ro-bind", "/opt/tools", "/opt/tools",
 # ]
+# base_args   = [...]          # in place of moka's own flags (what the tools see,
+#                              # how they are kept in); "$NAME" is the host's
+#                              # variable. moka still adds the worker and the
+#                              # workspace.
 """
 
 _CONTAINER_TEMPLATE = """\
@@ -77,6 +81,7 @@ dockerfile  = "{name}.{file}"   # what `image` is built from, next to this file
 """ + _COMMON_KEYS + """\
 # run_args    = [              # extra runtime flags, appended verbatim
 {run_args}# ]
+# base_args   = [...]          # in place of moka's own flags (--read-only, …)
 """
 
 _RUN_ARG_HINTS = {
@@ -109,6 +114,8 @@ class SandboxEntry:
     dockerfile: Optional[str] = None
     network: bool = False
     run_args: list[str] = field(default_factory=list)
+    #: In place of moka's own flags (``sandbox.default_base_args``); None: moka's.
+    base_args: Optional[list[str]] = None
     instructions: Optional[str] = None
     file: Optional[Path] = None
 
@@ -130,6 +137,7 @@ class SandboxEntry:
             image=self.image,
             network=self.network,
             run_args=tuple(self.run_args),
+            base_args=tuple(self.base_args) if self.base_args is not None else None,
             dockerfile=dockerfile,
             instructions=self.instructions or "",
         )
@@ -239,6 +247,11 @@ def _parse_entry(path: Path, scope: str, errors: list[str]) -> Optional[SandboxE
         errors.append(f"{source}: run_args must be a list of strings")
         run_args = []
 
+    base_args = data.get("base_args")
+    if base_args is not None and (not isinstance(base_args, list) or not all(isinstance(a, str) for a in base_args)):
+        errors.append(f"{source}: base_args must be a list of strings")
+        base_args = None
+
     image = data.get("image")
     dockerfile = data.get("dockerfile")
     description = data.get("description")
@@ -252,6 +265,7 @@ def _parse_entry(path: Path, scope: str, errors: list[str]) -> Optional[SandboxE
         dockerfile=dockerfile if isinstance(dockerfile, str) else None,
         network=bool(data.get("network", False)),
         run_args=[str(a) for a in run_args],
+        base_args=[str(a) for a in base_args] if base_args is not None else None,
         instructions=instructions if isinstance(instructions, str) else None,
         file=path,
     )
