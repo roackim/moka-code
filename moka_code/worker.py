@@ -6,7 +6,7 @@ This module is deliberately **stdlib-only** so it can serve two roles:
 - the host's source of tool implementations
   (``from moka_code.worker import read, write, edit, bash``), and
 - the sandbox worker entrypoint, run as a script
-  (``python /opt/worker.py``); because it is executed as a file the
+  (``python /opt/moka_worker.py``); because it is executed as a file the
   ``moka_code`` package ``__init__`` is never imported inside the container.
 
 The four verbs are :func:`read`, :func:`write`, :func:`edit` and

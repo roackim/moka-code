@@ -124,7 +124,7 @@ Host-side sandbox launcher and JSONL client (no `ui/` imports, no policy).
   `containerfile_starter(name)` (a ready-to-edit file on `python:3.12-slim`;
   other bases and deps as commented hints). moka never builds implicitly —
   `/sandbox start` offers, `/sandbox build` is explicit.
-- Containers run the worker as `python3 /opt/worker.py` (portable across
+- Containers run the worker as `python3 /opt/moka_worker.py` (portable across
   `python:*` and distro bases that install `python3`; bubblewrap uses
   `sys.executable`).
 

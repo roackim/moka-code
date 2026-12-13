@@ -87,6 +87,11 @@ class ContainerSpec:
         return self.runtime != "none"
 
 
+#: Where the worker is inside a sandbox: named for what it is, as the user's
+#: own files sit beside it (``base_args`` may bind more under /opt).
+WORKER_INSIDE = "/opt/moka_worker.py"
+
+
 def worker_path() -> Path:
     """Absolute path to the installed ``worker.py`` (mounted read-only)."""
     return Path(__file__).with_name("worker.py")
@@ -153,9 +158,9 @@ def _container_argv(spec: ContainerSpec, workspace: str, worker: str,
     argv += [
         *spec.run_args,
         "-v", f"{workspace}:/workspace:Z",
-        "-v", f"{worker}:/opt/worker.py:ro",
+        "-v", f"{worker}:{WORKER_INSIDE}:ro",
         spec.image or DEFAULT_IMAGE,
-        *(command or [interpreter, "/opt/worker.py"]),
+        *(command or [interpreter, WORKER_INSIDE]),
     ]
     return argv
 
@@ -221,12 +226,12 @@ def _bubblewrap_argv(spec: ContainerSpec, workspace: str, worker: str,
     argv += [
         # bwrap starts with an empty root; create the mountpoint for the worker.
         "--dir", "/opt",
-        "--ro-bind", worker, "/opt/worker.py",
+        "--ro-bind", worker, WORKER_INSIDE,
         "--bind", workspace, "/workspace",
         "--chdir", "/workspace",
         # Last, so the user can override anything above.
         *spec.run_args,
-        "--", *(command or [interpreter, "/opt/worker.py"]),
+        "--", *(command or [interpreter, WORKER_INSIDE]),
     ]
     return argv
 

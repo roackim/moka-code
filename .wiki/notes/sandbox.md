@@ -25,7 +25,7 @@ schemas are identical in all modes.
 ## The worker (`moka_code/worker.py`)
 
 A **stdlib-only** module that is both the host's source of tool bodies and the
-container entrypoint (`python3 /opt/worker.py`, run as a script so the package
+container entrypoint (`python3 /opt/moka_worker.py`, run as a script so the package
 `__init__` never loads). It owns:
 
 - the four verbs `read` / `write` / `edit` / `bash` (plain functions taking
@@ -83,8 +83,8 @@ Containers (`podman`/`docker`): `run -i --rm -w /workspace --read-only
 --tmpfs /tmp --cap-drop=all --security-opt no-new-privileges` (plus
 `--network=none` unless `network = true`), `run_args`, then the workspace mount
 (`<workspace>:/workspace:Z`), the worker mount
-(`<installed worker.py>:/opt/worker.py:ro`), the image, and
-`python3 /opt/worker.py`.
+(`<installed worker.py>:/opt/moka_worker.py:ro`), the image, and
+`python3 /opt/moka_worker.py`.
 
 bubblewrap: binds `/usr`, `/lib`, `/lib64`, `/bin`, `/etc` read-only, creates
 `/opt` (`--dir` — bwrap's root is **empty**), binds the worker there and the

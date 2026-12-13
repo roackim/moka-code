@@ -68,8 +68,8 @@ def test_build_argv_podman_core_flags(tmp_path):
     assert "--cap-drop=all" in argv
     assert "no-new-privileges" in argv
     assert f"{tmp_path}:/workspace:Z" in argv
-    assert "/w/worker.py:/opt/worker.py:ro" in argv
-    assert argv[-3:] == ["img", "python3", "/opt/worker.py"]
+    assert "/w/worker.py:/opt/moka_worker.py:ro" in argv
+    assert argv[-3:] == ["img", "python3", "/opt/moka_worker.py"]
 
 
 def test_a_command_without_a_tty_is_piped(tmp_path):
@@ -117,7 +117,7 @@ def test_build_argv_bubblewrap(tmp_path):
     assert "--chdir" in argv and "/workspace" in argv
     # bwrap has an empty root, so /opt must be created before the worker bind.
     assert argv[argv.index("--dir") + 1] == "/opt"
-    assert argv[-2:] == ["/usr/bin/python3", "/opt/worker.py"]
+    assert argv[-2:] == ["/usr/bin/python3", "/opt/moka_worker.py"]
 
 
 def test_build_argv_bubblewrap_defaults_to_a_bound_interpreter(tmp_path):
@@ -611,8 +611,8 @@ def test_base_args_replace_mokas_own_flags_bubblewrap(tmp_path, monkeypatch):
     # What moka needs, still there: the network switch, the worker, the workspace.
     assert "--unshare-net" in argv
     assert argv[argv.index("--dir") + 1] == "/opt"
-    assert "/opt/worker.py" in argv and "/workspace" in argv
-    assert argv[-2:] == ["/usr/bin/python3", "/opt/worker.py"]
+    assert "/opt/moka_worker.py" in argv and "/workspace" in argv
+    assert argv[-2:] == ["/usr/bin/python3", "/opt/moka_worker.py"]
 
 
 def test_base_args_replace_mokas_own_flags_container(tmp_path):
@@ -623,7 +623,7 @@ def test_base_args_replace_mokas_own_flags_container(tmp_path):
     assert "--read-only" not in argv and "--cap-drop=all" not in argv
     assert "--network=none" in argv
     assert argv.index("--pids-limit") > argv.index("--memory")
-    assert argv[-3:] == ["img", "python3", "/opt/worker.py"]
+    assert argv[-3:] == ["img", "python3", "/opt/moka_worker.py"]
 
 
 def test_default_base_args_are_what_moka_runs_without_them(tmp_path):
