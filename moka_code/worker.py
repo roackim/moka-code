@@ -574,6 +574,7 @@ def bash_sync(command: str, *, cwd: Path | str, timeout: float = DEFAULT_TOOL_TI
             command,
             shell=True,
             cwd=cwd,
+            stdin=subprocess.DEVNULL,  # never moka's own input
             capture_output=True,
             text=True,
             timeout=limit_seconds(timeout),
@@ -617,6 +618,9 @@ async def bash(
             command,
             shell=True,
             cwd=cwd,
+            # Never moka's own input: under ``serve`` (and in a sandbox's
+            # worker) it is the command pipe, which a reading command would eat.
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,  # own process group so stop kills children

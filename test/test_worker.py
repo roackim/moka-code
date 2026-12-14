@@ -179,6 +179,30 @@ def test_bash_keeps_the_output_written_just_before_exit(tmp_path):
 
 
 
+def test_bash_never_reads_mokas_own_input(tmp_path):
+    """A command that reads its input gets none, not moka's (under ``serve``
+    the command pipe: a reading command ate mokaccino's approvals)."""
+    import subprocess
+    import sys
+    script = (
+        "import asyncio, sys\n"
+        "from moka_code.worker import bash, bash_sync\n"
+        "print(asyncio.run(bash('cat; echo end', cwd='.', timeout=10)))\n"
+        "print(bash_sync('cat; echo end', cwd='.', timeout=10))\n"
+        "print('left:', sys.stdin.readline().strip())\n"
+    )
+    child = subprocess.Popen([sys.executable, "-c", script], cwd=tmp_path, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, text=True,
+                             env={**__import__("os").environ, "PYTHONPATH": str(__import__("pathlib").Path(__file__).parents[1])})
+    # Written up front: a command that read moka's input would take it.
+    child.stdin.write("mokas own line\n")
+    child.stdin.flush()
+    out, _ = child.communicate(timeout=30)
+    assert out.count("end") == 2
+    assert "mokas own line" not in out.replace("left: mokas own line", "")
+    assert "left: mokas own line" in out
+
+
 def test_bash_timeout_of_zero_or_less_means_no_limit(tmp_path):
     for no_limit in (0, -1):
         assert "ok" in _run(bash("sleep 0.3; echo ok", cwd=tmp_path, timeout=no_limit))

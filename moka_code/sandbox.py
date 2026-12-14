@@ -386,6 +386,7 @@ async def run_build(
     proc = await asyncio.create_subprocess_exec(
         *command,
         cwd=str(cwd) if cwd is not None else None,
+        stdin=asyncio.subprocess.DEVNULL,  # never moka's own input
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         limit=_PIPE_LIMIT,
