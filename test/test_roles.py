@@ -23,7 +23,7 @@ import moka_code.harness.roles as roles_module
 
 def _add_root_scalar(template: str, line: str) -> str:
     """Insert a top-level key before the first table (TOML tables come last)."""
-    index = template.index("[")
+    index = template.index("\n[") + 1
     return template[:index] + line.rstrip("\n") + "\n\n" + template[index:]
 
 
@@ -317,13 +317,14 @@ def test_role_template_layout_and_uncommentable_settings():
     assert (template.index("[tools]") < template.index("## ── Bash rules ")
             < template.index("## ── MCP servers "))
     assert [l for l in template.splitlines() if l.startswith("# ")] == [
-        '# color = "USER"', "# require_sandbox = true", "# tool_timeout = 0",
+        '# color = "USER"', "# require_sandbox = true", "# tool_timeout = 0", '# instruction_files = ["AGENTS.md"]',
         "# [bash.rules]", '# ask  = ["git push"]',
         '# deny = ["git push *--force*", "rm -rf /"]', '# github = "ask"']
     uncommented = re.sub(r"^# ", "", template, flags=re.M)
     loaded = toml.loads(uncommented)
     assert loaded["require_sandbox"] is True and loaded["preserve_thinking"] is True
     assert loaded["tool_timeout"] == 0
+    assert loaded["instruction_files"] == ["AGENTS.md"]
     assert loaded["color"] == "USER"
     assert loaded["bash"]["rules"] == {"ask": ["git push"],
                                        "deny": ["git push *--force*", "rm -rf /"]}
@@ -553,3 +554,15 @@ def test_a_broken_projects_role_is_reported_with_its_own_file(two_scopes):
     assert any(error.startswith(f"projects/{key}/roles/docs.toml:") for error in errors)
     assert any(error.startswith(f"projects/{key}/roles/careful.toml:") for error in errors)
     assert not any(error.startswith("roles/") for error in errors)
+
+
+def test_instruction_files_are_a_list_of_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(roles_module, "_ROLES_DIR", tmp_path / "roles")
+    (tmp_path / "roles").mkdir()
+    template = roles_module._role_template(Role(name="t", tools={"read": "yes"}))
+    for good, expected in (("[]", ()), ('["AGENTS.md", "~/x.md"]', ("AGENTS.md", "~/x.md"))):
+        (tmp_path / "roles" / "t.toml").write_text(_add_root_scalar(template, f"instruction_files = {good}"), encoding="utf-8")
+        assert load_role("t").instruction_files == expected
+    assert Role(name="x").instruction_files == ("AGENTS.md",)
+    (tmp_path / "roles" / "t.toml").write_text(_add_root_scalar(template, 'instruction_files = "AGENTS.md"'), encoding="utf-8")
+    assert any("instruction_files must be a list" in problem for problem in validate_roles())

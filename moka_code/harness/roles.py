@@ -67,6 +67,10 @@ class Role:
     #: (``PermissionGate.decide``); they only ever escalate the ``bash`` value.
     bash_ask: tuple[str, ...] = ()
     bash_deny: tuple[str, ...] = ()
+    #: Files added to the system prompt, in order: a path in the project
+    #: (relative to its root), or ``~/…`` / ``/…`` outside it. Missing ones
+    #: are skipped.
+    instruction_files: tuple[str, ...] = ("AGENTS.md",)
 
     def enabled_tool_names(self) -> set[str]:
         """Built-in tool names the model is allowed to see (anything but ``no``)."""
@@ -242,7 +246,7 @@ def _read_role_file(path: Path) -> dict[str, Any]:
 #: Top-level scalar keys of a role file (everything else is a tool table or a
 #: legacy flat tool line).
 _ROLE_SCALAR_KEYS = ("description", "prompt", "color", "require_sandbox",
-                     "preserve_thinking", "tool_timeout")
+                     "preserve_thinking", "tool_timeout", "instruction_files")
 
 
 def _configured_mcp_servers() -> set[str]:
@@ -327,6 +331,10 @@ def _role_from_dict(name: str, data: dict[str, Any], where: Optional[str] = None
         color, error = _coerce("color", color)
         if error:
             raise ValueError(f"{where}: color {error}")
+    files = data.get("instruction_files", ["AGENTS.md"])
+    if not isinstance(files, list) or not all(isinstance(one, str) and one.strip() for one in files):
+        raise ValueError(f"{where}: instruction_files must be a list of paths "
+                         '(["AGENTS.md"]; [] for none)')
     rules = _bash_rules(where, data.get("bash"))
     return Role(
         name=name,
@@ -340,6 +348,7 @@ def _role_from_dict(name: str, data: dict[str, Any], where: Optional[str] = None
         color=color,
         bash_ask=rules.get("ask", ()),
         bash_deny=rules.get("deny", ()),
+        instruction_files=tuple(one.strip() for one in files),
     )
 
 
@@ -594,6 +603,9 @@ def _role_template(role: Role) -> str:
                else "# require_sandbox = true\n")
     color = (f"color = {json.dumps(role.color)}\n" if role.color
              else '# color = "USER"\n')
+    instructions = (f"instruction_files = {json.dumps(list(role.instruction_files))}\n"
+                    if role.instruction_files != ("AGENTS.md",)
+                    else '# instruction_files = ["AGENTS.md"]\n')
     return (
         f"## Moka role: {role.name}\n"
         f"## Apply with /reload, or /role edit.\n"
@@ -614,6 +626,10 @@ def _role_template(role: Role) -> str:
         f"## model sets no `timeout` of its own (bare and sandbox alike); 0 or -1 = no\n"
         f"## limit (the default).\n"
         f"# tool_timeout = 0\n\n"
+        f"## instruction_files: files added to the system prompt, in order: a path in the\n"
+        f"## project (from its root), or ~/... or /... outside it; missing ones are skipped.\n"
+        f"## [] = none.\n"
+        f"{instructions}\n"
         f"{_rule('Tools')}\n\n"
         f"## Built-in tools: no = disabled (hidden from the model) · ask = confirm · yes = auto\n"
         f"## (ask, the model's questions to you, is never confirmed: ask and yes both enable it)\n"

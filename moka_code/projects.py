@@ -134,6 +134,7 @@ class SandboxEntry:
             dockerfile = str(self.file.parent / dockerfile)
         return ContainerSpec(
             runtime=self.type,
+            name=self.name,
             image=self.image,
             network=self.network,
             run_args=tuple(self.run_args),

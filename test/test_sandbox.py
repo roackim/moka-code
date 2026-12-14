@@ -114,8 +114,13 @@ def test_a_chats_worker_runs_in_the_shared_container(tmp_path, monkeypatch):
     assert proc.command[:6] == ["podman", "exec", "-i", "-w", "/workspace", name]
     assert proc.command[-2:] == ["python3", "/opt/moka_worker.py"]
     assert "-p" not in proc.command and "-p" in start
-    proc.prepare()
+    assert proc.prepare() == proc.command                   # named when it starts
     assert started == [(name, start)]
+
+
+def test_a_shared_container_is_labelled_with_its_project_and_sandbox(tmp_path):
+    name, start = shared_container(ContainerSpec("podman", "img", name="gpu"), tmp_path)
+    assert start[5:9] == ["--label", f"moka.workspace={tmp_path.resolve()}", "--label", "moka.sandbox=gpu"]
 
 
 def test_build_argv_docker_default_image(tmp_path):

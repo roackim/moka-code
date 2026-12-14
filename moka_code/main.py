@@ -83,6 +83,21 @@ def _parser() -> argparse.ArgumentParser:
     shell.add_argument("run", nargs=argparse.REMAINDER, metavar="-- COMMAND",
                        help="run this command instead of a shell, without a TTY; its exit "
                             "code is moka's")
+    sandbox = commands.add_parser(
+        "sandbox", help="see, start or stop this project's sandbox containers",
+        description="podman and docker: a sandbox's conversations and terminals share "
+                    "one container per project. status: each sandbox, its containers "
+                    "(running, the current one, ports); start: the current one; stop: "
+                    "all of the sandbox's, what runs in them ending; restart: both. "
+                    "bubblewrap has none (status lists it, start and stop do nothing). "
+                    "Exit 2: no such sandbox, or it is not ready.")
+    sandbox.add_argument("action", choices=("status", "start", "stop", "restart"))
+    sandbox.add_argument("name", nargs="?", metavar="NAME",
+                         help="the sandbox (status: all of them when left out)")
+    sandbox.add_argument("--json", action="store_true",
+                         help='status as one JSON object: {"sandboxes": [{"name", "type", '
+                              '"current", "containers": [{"name", "running", "current", '
+                              '"started", "ports"}]}]}')
     replay = commands.add_parser(
         "replay", help="print a conversation file's events (JSONL)",
         description="Print a conversation file (--save's) as the events moka serve "
@@ -138,6 +153,8 @@ def main():
             return headless.run_project(args)
         if args.command == "shell":
             return headless.run_shell(args)
+        if args.command == "sandbox":
+            return headless.run_sandbox(args)
         if args.command == "replay":
             return headless.run_replay(args)
         if args.command == "schema":

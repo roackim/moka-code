@@ -127,7 +127,6 @@ class Harness:
         # Tools initialization with minimal toolset
         import os
         self.workspace = workspace_path or os.getcwd()
-        self.load_agents_md()
 
         # The conversation's role lives in memory. It starts as the last role
         # used, else the user's ``agent`` file, else the first role file that
@@ -135,6 +134,7 @@ class Harness:
         from moka_code.harness import roles
         self.role = role if role is not None else roles.default_role()
         self._role_stat = roles.role_file_stat(self.role.name, self.workspace)
+        self.load_agents_md()
 
         # Permission gate turns the role's per-tool setting into a decision.
         self._permission_gate = PermissionGate(role=self.role)
@@ -204,6 +204,8 @@ class Harness:
         previous = getattr(self, "role", None)
         self.role = role
         self._role_stat = roles.role_file_stat(role.name, getattr(self, "workspace", None))
+        if previous is None or previous.instruction_files != role.instruction_files:
+            self.load_agents_md()           # its own instruction files
         self._permission_gate.set_role(role)
         self._rebuild_tools()
         self.debug_stream.log("ROLE", {"name": role.name, "tools": sorted(role.enabled_tool_names())})
@@ -1071,29 +1073,40 @@ class Harness:
         return self.endpoint is not None and await self.endpoint.check_connection()
 
     def load_agents_md(self) -> None:
-        """Read the workspace root's ``AGENTS.md`` (at start and on /reload,
-        never per turn). Missing is fine; unreadable is ``agents_md_error``.
-        ``context.agents_md = false`` leaves it unread."""
+        """Read the role's instruction files (``instruction_files``: AGENTS.md by
+        default; at start, on /reload and when the role changes, never per
+        turn) into ``agents_md``, each under a line naming it. A path in the
+        project is the workspace's; ``~/…`` or ``/…`` is outside it. Missing is
+        fine; unreadable is ``agents_md_error``. ``context.agents_md = false``
+        leaves them all unread."""
         from moka_code import settings
 
         self.agents_md, self.agents_md_error = "", None
         if not settings.config.context_agents_md:
             return
-        path = Path(self.workspace) / AGENTS_MD
-        try:
-            self.agents_md = path.read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            pass
-        except (OSError, UnicodeDecodeError) as exc:
-            self.agents_md_error = f"{AGENTS_MD} not read: {exc}"
+        parts, errors = [], []
+        for name in getattr(getattr(self, "role", None), "instruction_files", (AGENTS_MD,)):
+            outside = name.startswith(("~", "/"))
+            path = Path(name).expanduser() if outside else Path(self.workspace) / name
+            try:
+                text = path.read_text(encoding="utf-8").strip()
+            except FileNotFoundError:
+                continue
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(f"{name} not read: {exc}")
+                continue
+            if text:
+                where = f"from {name}" if outside else f"from {name} in the workspace root"
+                parts.append(f"Project instructions, {where}:\n\n{text}")
+        self.agents_md = "\n\n".join(parts)
+        self.agents_md_error = "; ".join(errors) or None
 
     def _system_messages(self) -> List[Dict[str, Any]]:
-        """The system prompt: the active role's ``prompt``, then the
-        workspace's ``AGENTS.md`` (the project's own instructions)."""
+        """The system prompt: the active role's ``prompt``, then its instruction
+        files (``AGENTS.md`` by default: the project's own instructions)."""
         parts = [(getattr(getattr(self, "role", None), "prompt", "") or "").strip()]
         if self.agents_md:
-            parts.append(f"Project instructions, from {AGENTS_MD} in the workspace root:\n\n"
-                         f"{self.agents_md}")
+            parts.append(self.agents_md)
         prompt = "\n\n".join(part for part in parts if part)
         return [{"role": "system", "content": prompt}] if prompt else []
 

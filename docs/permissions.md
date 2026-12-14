@@ -49,7 +49,9 @@ A role file contains:
 - `description` and `prompt`
 - a `[tools]` table: one line per built-in tool, set to `no`, `ask`, or `yes`
 - a `[mcps]` table: one line per MCP server, with the same values (unset = `no`)
-- optional `require_sandbox`, `preserve_thinking`, `tool_timeout`, and `color`
+- optional `require_sandbox`, `preserve_thinking`, `tool_timeout`, `color`, and
+  `instruction_files` (files added to the system prompt: `["AGENTS.md"]` by
+  default; a path in the project, or `~/…` / `/…` outside it; `[]` for none)
 
 The meaning of each tool value is:
 

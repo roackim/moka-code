@@ -66,6 +66,26 @@ def test_an_unreadable_agents_md_is_an_error_not_silence(workspace):
     assert harness.agents_md == "" and "AGENTS.md not read" in harness.agents_md_error
 
 
+def test_a_roles_instruction_files_in_and_outside_the_project(workspace, tmp_path, monkeypatch):
+    """``instruction_files``: the project's paths from its root, ``~/…`` and
+    ``/…`` outside it, in order; missing ones skipped; ``[]`` none."""
+    from dataclasses import replace
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (workspace / "AGENTS.md").write_text("Agents.")
+    (workspace / "docs").mkdir()
+    (workspace / "docs" / "style.md").write_text("Style.")
+    (tmp_path / "mine.md").write_text("Mine.")
+    harness = Harness(workspace_path=str(workspace))
+    harness.set_role(replace(harness.role, instruction_files=("docs/style.md", "~/mine.md", "gone.md")))
+    system = harness._system_messages()[0]["content"]
+    assert "Agents." not in system
+    assert system.index("from docs/style.md in the workspace root:\n\nStyle.") < system.index("from ~/mine.md:\n\nMine.")
+    assert harness.agents_md_error is None
+    harness.set_role(replace(harness.role, instruction_files=()))
+    assert harness.agents_md == ""
+
+
 def test_skills_are_bang_calls_described_by_their_frontmatter(workspace):
     _skill(workspace, "audit", AUDIT)
     _skill(workspace, "deep/nested/wiki", "---\ndescription: Update the wiki\n---\nBody")

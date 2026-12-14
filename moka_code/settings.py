@@ -346,7 +346,7 @@ DEFAULT_CONTEXT_TOML = f"""\
 
 {_rule("Project instructions")}
 
-# agents_md = true                      # add the workspace root's AGENTS.md to the system prompt
+# agents_md = true                      # add the role's instruction files (AGENTS.md by default) to the system prompt
 
 {_rule("@ file picker")}
 

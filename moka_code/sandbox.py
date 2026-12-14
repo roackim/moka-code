@@ -80,6 +80,8 @@ class ContainerSpec:
     #: system prompt: the sandbox can change mid-conversation and would then
     #: invalidate the provider's prompt cache).
     instructions: str = ""
+    #: The sandbox's name (its file's): a shared container is labelled with it.
+    name: str = ""
 
     @property
     def enabled(self) -> bool:
@@ -324,8 +326,60 @@ def shared_container(spec: ContainerSpec, workspace: str | Path, *,
         pass
     digest.update(_image_id(spec).encode())
     name = "moka-" + digest.hexdigest()[:16]
-    start[2:3] = ["-d", "--name", name]       # ``run -i`` → ``run -d --name``
+    # ``run -i`` → ``run -d --name``, labelled to be found (``shared_containers``).
+    start[2:3] = ["-d", "--name", name, "--label", f"{LABEL_WORKSPACE}={Path(workspace).resolve()}",
+                  "--label", f"{LABEL_SANDBOX}={spec.name}"]
     return name, start
+
+
+#: The labels of a shared container: its project's folder, its sandbox's name.
+LABEL_WORKSPACE = "moka.workspace"
+LABEL_SANDBOX = "moka.sandbox"
+
+
+def shared_containers(runtime: str, workspace: str | Path, sandbox: Optional[str] = None) -> list[dict]:
+    """The shared containers of a project (of one sandbox, if named), the
+    outdated ones too (a sandbox file changed, an image rebuilt): each
+    ``{"name", "sandbox", "running", "started", "ports"}``, ``ports`` as
+    ``"127.0.0.1:8100->8100/tcp"``. Empty when the runtime cannot say."""
+    filters = ["--filter", f"label={LABEL_WORKSPACE}={Path(workspace).resolve()}"]
+    if sandbox is not None:
+        filters += ["--filter", f"label={LABEL_SANDBOX}={sandbox}"]
+    try:
+        listed = subprocess.run([runtime, "ps", "-a", "-q", *filters], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=15)
+        ids = listed.stdout.split() if listed.returncode == 0 else []
+        if not ids:
+            return []
+        inspected = subprocess.run([runtime, "container", "inspect", *ids], stdin=subprocess.DEVNULL,
+                                   capture_output=True, text=True, timeout=15)
+        found = json.loads(inspected.stdout) if inspected.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return []
+    out = []
+    for one in found:
+        labels = (one.get("Config") or {}).get("Labels") or {}
+        ports = []
+        for inside, bound in ((one.get("NetworkSettings") or {}).get("Ports") or {}).items():
+            for host in bound or []:
+                ports.append(f"{host.get('HostIp') or '0.0.0.0'}:{host.get('HostPort')}->{inside}")
+        state = one.get("State") or {}
+        out.append({"name": str(one.get("Name", "")).lstrip("/"), "sandbox": labels.get(LABEL_SANDBOX, ""),
+                    "running": bool(state.get("Running")), "started": state.get("StartedAt", ""),
+                    "ports": ports})
+    return out
+
+
+def stop_shared(runtime: str, names: Sequence[str]) -> None:
+    """Stop shared containers (each removes itself): what runs in them ends,
+    the workers' requests fail; the next one starts a container again."""
+    if not names:
+        return
+    try:
+        subprocess.run([runtime, "stop", "-t", "3", *names], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def in_sandbox(spec: ContainerSpec, workspace: str | Path, command: Optional[Sequence[str]] = None) -> list[str]:
@@ -523,11 +577,12 @@ class SandboxProcess:
         cwd: str | None = None,
         timeout: float = DEFAULT_REQUEST_TIMEOUT,
         on_stderr: Optional[Callable[[str], None]] = None,
-        prepare: Optional[Callable[[], None]] = None,
+        prepare: Optional[Callable[[], Optional[list[str]]]] = None,
     ):
         self.command = list(command)
         self.cwd = cwd
-        #: Run (in a thread) before each start: the shared container started.
+        #: Run (in a thread) before each start: the shared container started;
+        #: the command to run in it (its name follows the image as built now).
         self.prepare = prepare
         self.timeout = timeout
         self.on_stderr = on_stderr
@@ -557,10 +612,15 @@ class SandboxProcess:
         if spec.runtime in CONTAINER_RUNTIMES:
             # In the container the sandbox's chats and terminals share in this
             # project, started when none runs (``shared_container``).
-            name, start = shared_container(spec, workspace, worker=worker)
-            command = exec_argv(spec, name, [interpreter or "python3", WORKER_INSIDE])
-            return cls(command, timeout=limit, on_stderr=on_stderr,
-                       prepare=lambda: start_shared(spec.runtime, name, start))
+            run = [interpreter or "python3", WORKER_INSIDE]
+
+            def prepare() -> list[str]:
+                name, start = shared_container(spec, workspace, worker=worker)
+                start_shared(spec.runtime, name, start)
+                return exec_argv(spec, name, run)
+
+            name, _ = shared_container(spec, workspace, worker=worker)
+            return cls(exec_argv(spec, name, run), timeout=limit, on_stderr=on_stderr, prepare=prepare)
         command = build_argv(spec, workspace, worker, interpreter=interpreter)
         # A direct/bwrap run needs the cwd.
         return cls(command, cwd=str(Path(workspace)), timeout=limit, on_stderr=on_stderr)
@@ -580,7 +640,9 @@ class SandboxProcess:
 
     async def _spawn(self) -> None:
         if self.prepare is not None:
-            await asyncio.to_thread(self.prepare)
+            command = await asyncio.to_thread(self.prepare)
+            if command:
+                self.command = command
         self._proc = await asyncio.create_subprocess_exec(
             *self.command,
             cwd=self.cwd,
@@ -895,6 +957,8 @@ __all__ = [
     "SandboxProcess",
     "SandboxTransport",
     "shared_container",
+    "shared_containers",
+    "stop_shared",
     "in_sandbox",
     "CONTAINER_SHELL",
     "exec_argv",

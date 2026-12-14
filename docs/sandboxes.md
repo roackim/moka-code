@@ -69,6 +69,11 @@ next conversation starts at once. A changed sandbox file or a rebuilt image
 gives a new container to what starts next; the old one stops once its
 conversations are done with it.
 
+From a shell, `moka sandbox status [NAME] [--json]` lists a project's
+sandboxes and their containers (running, current or outdated, ports);
+`moka sandbox start|stop|restart NAME` drives one (stop ends what runs in
+it; the next conversation command starts it again).
+
 ## Everyday commands
 
 | Command | What it does |

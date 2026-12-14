@@ -401,7 +401,8 @@ def schema() -> dict:
                      "default_url": getattr(cls, "default_url", None)}
                     for cls in REGISTRY.values()],
         "tools": tools.registered_tool_names(),
-        "role": {"preserve_thinking": role.preserve_thinking, "tool_timeout": role.tool_timeout},
+        "role": {"preserve_thinking": role.preserve_thinking, "tool_timeout": role.tool_timeout,
+                 "instruction_files": list(role.instruction_files)},
         "context": {key: default for key, (_, _, default) in settings._CONTEXT_SPEC.items()},
         "sandbox": {"types": list(projects.SANDBOX_TYPES), "name": projects._NAME_RE.pattern,
                     "image": sandbox.DEFAULT_IMAGE},
@@ -445,6 +446,71 @@ def run_project(args) -> int:
         print(json.dumps(info))
     else:
         print(info["folder"])
+    return 0
+
+
+def run_sandbox(args) -> int:
+    """``moka sandbox status|start|stop|restart [NAME]``: this project's shared
+    containers (``sandbox.shared_container``), seen and driven."""
+    from moka_code import projects
+    from moka_code.harness.harness import _sandbox_problem
+    from moka_code.sandbox import (CONTAINER_RUNTIMES, SandboxProcessError, shared_container,
+                                   shared_containers, start_shared, stop_shared)
+
+    workspace = os.getcwd()
+    try:
+        _prepare(workspace)
+        errors: list[str] = []
+        project = projects.load_project(workspace, errors)
+        if args.name is not None and args.name not in project.sandboxes:
+            why = next((e for e in errors if f"'{args.name}'" in e), None)
+            raise SetupError(f'unknown sandbox "{args.name}"' + (f": {why}" if why else ""))
+        if args.action != "status" and args.name is None:
+            raise SetupError(f"moka sandbox {args.action}: name the sandbox")
+    except SetupError as exc:
+        _say(str(exc))
+        return 2
+
+    if args.action == "status":
+        names = [args.name] if args.name is not None else sorted(project.sandboxes)
+        found = []
+        for name in names:
+            spec = project.sandboxes[name].to_spec()
+            entry = {"name": name, "type": spec.runtime, "current": None, "containers": []}
+            if spec.runtime in CONTAINER_RUNTIMES:
+                current = shared_container(spec, workspace)[0]
+                entry["current"] = current
+                entry["containers"] = [{**one, "current": one["name"] == current}
+                                       for one in shared_containers(spec.runtime, workspace, name)]
+                for one in entry["containers"]:
+                    one.pop("sandbox", None)
+            found.append(entry)
+        if args.json:
+            print(json.dumps({"sandboxes": found}))
+        else:
+            for entry in found:
+                running = [one for one in entry["containers"] if one["running"]]
+                state = ", ".join(f"{one['name']}{'' if one['current'] else ' (outdated)'}"
+                                  f"{' ' + ' '.join(one['ports']) if one['ports'] else ''}"
+                                  for one in running) or "stopped"
+                print(f"{entry['name']} ({entry['type']}): {state}")
+        return 0
+
+    spec = project.sandboxes[args.name].to_spec()
+    if spec.runtime not in CONTAINER_RUNTIMES:
+        return 0                        # a process each: nothing to start or stop
+    if args.action in ("stop", "restart"):
+        stop_shared(spec.runtime, [one["name"] for one in shared_containers(spec.runtime, workspace, args.name)])
+    if args.action in ("start", "restart"):
+        problem = _sandbox_problem(spec, args.name)
+        if problem:
+            _say(f"sandbox {args.name}: {problem}")
+            return 2
+        try:
+            start_shared(spec.runtime, *shared_container(spec, workspace))
+        except SandboxProcessError as exc:
+            _say(f"sandbox {args.name}: {exc}")
+            return 1
     return 0
 
 
