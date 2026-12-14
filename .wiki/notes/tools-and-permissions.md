@@ -97,7 +97,7 @@ second while open; Enter selects the call's line in the transcript,
 id) is approved like any call, then `Harness._start_background` starts it as a
 task, keyed by call id in `Harness._background` (`RunningTool.job` = `bg1`,
 `bg2`…), and answers at once: `Started in the background as bg1…` (naming the
-role's `tool_timeout`, which applies as usual). Its output is kept in memory
+its `timeout` when it has one: the model's, else the role's; none by default). Its output is kept in memory
 (`on_output` pieces). When it ends (exit, timeout, `cancel_tool`, error),
 `_background_ended` queues a note — `<system-reminder>` with id, command, how
 it ended and the elided output (`[exit:N]` result, else the pieces) — and calls

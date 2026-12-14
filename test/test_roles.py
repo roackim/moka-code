@@ -239,16 +239,16 @@ def test_require_sandbox_defaults_false():
 
 
 def test_tool_timeout(tmp_path, monkeypatch):
-    """The limit on a bash command is explicit in the role: 300 s by default, a file
-    can set it (0 or less = no limit), bad values are errors, and the template shows
-    the default."""
+    """The role's limit on a bash command (when the model sets none): none by
+    default, a file can set it (0 or less = no limit), bad values are errors, and
+    the template shows the default."""
     monkeypatch.setattr(roles_module, "_ROLES_DIR", tmp_path / "roles")
     (tmp_path / "roles").mkdir()
-    assert Role(name="x").tool_timeout == 300
+    assert Role(name="x").tool_timeout == 0
     template = roles_module._role_template(Role(name="t", tools={"read": "yes"}))
-    assert "\n# tool_timeout = 300\n" in template
+    assert "\n# tool_timeout = 0\n" in template
     (tmp_path / "roles" / "t.toml").write_text(template, encoding="utf-8")
-    assert load_role("t").tool_timeout == 300
+    assert load_role("t").tool_timeout == 0
 
     (tmp_path / "roles" / "t.toml").write_text(_add_root_scalar(template, "tool_timeout = 900"), encoding="utf-8")
     loaded = load_role("t")
@@ -261,7 +261,7 @@ def test_tool_timeout(tmp_path, monkeypatch):
         (tmp_path / "roles" / "t.toml").write_text(
             _add_root_scalar(template, f"tool_timeout = {no_limit}"), encoding="utf-8")
         assert load_role("t").tool_timeout == int(no_limit)
-    assert "0 or -1 = no limit" in template
+    assert "0 or -1 = no\n## limit (the default)" in template
 
     for bad in ("true", '"long"', "[1]"):
         (tmp_path / "roles" / "t.toml").write_text(
@@ -317,13 +317,13 @@ def test_role_template_layout_and_uncommentable_settings():
     assert (template.index("[tools]") < template.index("## ── Bash rules ")
             < template.index("## ── MCP servers "))
     assert [l for l in template.splitlines() if l.startswith("# ")] == [
-        '# color = "USER"', "# require_sandbox = true", "# tool_timeout = 300",
+        '# color = "USER"', "# require_sandbox = true", "# tool_timeout = 0",
         "# [bash.rules]", '# ask  = ["git push"]',
         '# deny = ["git push *--force*", "rm -rf /"]', '# github = "ask"']
     uncommented = re.sub(r"^# ", "", template, flags=re.M)
     loaded = toml.loads(uncommented)
     assert loaded["require_sandbox"] is True and loaded["preserve_thinking"] is True
-    assert loaded["tool_timeout"] == 300
+    assert loaded["tool_timeout"] == 0
     assert loaded["color"] == "USER"
     assert loaded["bash"]["rules"] == {"ask": ["git push"],
                                        "deny": ["git push *--force*", "rm -rf /"]}

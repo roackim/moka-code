@@ -178,12 +178,13 @@ def test_a_running_turn_over_the_hard_limit_pauses_compacts_and_resumes(tmp_path
             calls.append("tool call")
             yield Chunk(tool_calls=[ToolCallPiece(index=0, id="c1", name="bash",
                                                   arguments=json.dumps({"command": "echo hi"}))],
-                        usage=TokenUsage(prompt_tokens=900, completion_tokens=5))
+                        usage=TokenUsage(prompt_tokens=950, completion_tokens=5))
         else:
             calls.append("answer")
             yield Chunk(text="all done", usage=TokenUsage(prompt_tokens=300, completion_tokens=5))
 
-    harness = _harness(tmp_path, 1000, stream, tools={"bash": "yes"})
+    # The first request (with bash's schema) under the hard limit, the reply's context over it.
+    harness = _harness(tmp_path, 1100, stream, tools={"bash": "yes"})
 
     seen = _chat(harness)
 

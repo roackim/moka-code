@@ -623,6 +623,14 @@ class Harness:
             logger.warning("Could not stop tool %s", running.name, exc_info=True)
         return True
 
+    def _bash_timeout(self, args: Dict[str, Any]) -> float:
+        """A bash command's limit: the model's own ``timeout`` (seconds), else
+        the role's ``tool_timeout`` (0 by default: none)."""
+        asked = args.get("timeout")
+        if isinstance(asked, (int, float)) and not isinstance(asked, bool) and asked > 0:
+            return float(asked)
+        return self.role.tool_timeout
+
     def _start_background(self, tool_call_id: str, args: Dict[str, Any]) -> str:
         """Start a ``bash`` call with ``background: true`` and return its result
         at once; its output is kept until it ends, then a note joins the
@@ -630,7 +638,7 @@ class Harness:
         self._background_count += 1
         job_id = f"bg{self._background_count}"
         pieces: List[tuple] = []
-        timeout = self.role.tool_timeout
+        timeout = self._bash_timeout(args)
         loop = asyncio.get_running_loop()
 
         def on_output(stream: str, data: str) -> None:
@@ -645,7 +653,7 @@ class Harness:
         job = RunningTool(tool_call_id, "bash", args, time.monotonic(), task, job=job_id)
         self._background[tool_call_id] = job
         task.add_done_callback(lambda _task: self._background_ended(job, pieces))
-        limit = f", or when it is killed after {timeout:g}s (the tool time limit)" if timeout > 0 else ""
+        limit = f", or when it is killed after {timeout:g}s (its timeout)" if timeout > 0 else ""
         return (f"Started in the background as {job_id}. Its output comes in a later "
                 f"message when it ends{limit}.")
 
@@ -1467,8 +1475,7 @@ class Harness:
                 if tool_name == "read":
                     run_args = {**args, "max_image_bytes": images.max_bytes()}
                 elif tool_name == "bash":
-                    # Likewise the limit on a command is the role's, never the model's.
-                    run_args = {**args, "timeout": self.role.tool_timeout}
+                    run_args = {**args, "timeout": self._bash_timeout(args)}
 
                 async def _run_tool():
                     result = func.execute(on_output=_on_output, **run_args)

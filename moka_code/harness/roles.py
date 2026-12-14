@@ -23,7 +23,6 @@ from typing import Any, Optional
 
 import toml
 
-from moka_code.worker import DEFAULT_TOOL_TIMEOUT
 
 #: The only valid per-tool values.
 TOOL_VALUES = ("no", "ask", "yes")
@@ -60,7 +59,7 @@ class Role:
     #: Seconds a ``bash`` command may run before it is killed; 0 or less = no limit.
     #: The harness sends it with every call (the model cannot set it), in bare and
     #: sandbox mode.
-    tool_timeout: float = DEFAULT_TOOL_TIMEOUT
+    tool_timeout: float = 0
     #: Palette name or ``#rrggbb`` coloring the input bars and the status bar's
     #: role field while this role runs; empty keeps the theme's colors.
     color: str = ""
@@ -317,7 +316,7 @@ def _role_from_dict(name: str, data: dict[str, Any], where: Optional[str] = None
     preserve = data.get("preserve_thinking", True)
     if not isinstance(preserve, bool):
         raise ValueError(f"{where}: preserve_thinking must be true or false")
-    timeout = data.get("tool_timeout", DEFAULT_TOOL_TIMEOUT)
+    timeout = data.get("tool_timeout", 0)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         raise ValueError(
             f"{where}: tool_timeout must be a number of seconds (0 or less = no limit)")
@@ -611,9 +610,10 @@ def _role_template(role: Role) -> str:
         f"## (true), or none of it (false). Nothing in between: a window changes the start\n"
         f"## of the prompt every turn and defeats the server's cache.\n"
         f"preserve_thinking = true\n\n"
-        f"## tool_timeout: seconds a bash command may run before it is killed (bare and\n"
-        f"## sandbox alike); 0 or -1 = no limit. The model cannot change it.\n"
-        f"# tool_timeout = {DEFAULT_TOOL_TIMEOUT}\n\n"
+        f"## tool_timeout: seconds a bash command may run before it is killed, when the\n"
+        f"## model sets no \`timeout\` of its own (bare and sandbox alike); 0 or -1 = no\n"
+        f"## limit (the default).\n"
+        f"# tool_timeout = 0\n\n"
         f"{_rule('Tools')}\n\n"
         f"## Built-in tools: no = disabled (hidden from the model) · ask = confirm · yes = auto\n"
         f"## (ask, the model's questions to you, is never confirmed: ask and yes both enable it)\n"

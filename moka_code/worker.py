@@ -557,8 +557,8 @@ def kill_process_group(proc) -> None:
 
 
 #: Seconds a ``bash`` command may run when the caller states no limit. The
-#: harness always states one: the role's ``tool_timeout`` (same default). Zero or
-#: less means no limit.
+#: harness always states one (the model's ``timeout``, else the role's
+#: ``tool_timeout``, none by default). Zero or less means no limit.
 DEFAULT_TOOL_TIMEOUT = 300
 
 
@@ -585,7 +585,7 @@ def bash_sync(command: str, *, cwd: Path | str, timeout: float = DEFAULT_TOOL_TI
             result.returncode,
         )
     except subprocess.TimeoutExpired:
-        raise ToolError(f"Command timed out after {timeout:g}s (the role's tool_timeout)")
+        raise ToolError(f"Command timed out after {timeout:g}s (its timeout)")
     except Exception as e:
         raise ToolError(f"Command execution failed: {e}")
 
@@ -664,7 +664,7 @@ async def bash(
         except asyncio.TimeoutError:
             kill_process_group(proc)
             await proc.wait()
-            raise ToolError(f"Command timed out after {timeout:g}s (the role's tool_timeout)")
+            raise ToolError(f"Command timed out after {timeout:g}s (its timeout)")
         except asyncio.CancelledError:
             kill_process_group(proc)
             raise

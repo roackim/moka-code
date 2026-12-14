@@ -156,15 +156,15 @@ def test_a_bash_command_is_limited_by_the_roles_tool_timeout(tmp_path):
     events, _messages = run_harness_tool_call(harness, _bash_call("sleep 5"))
 
     result = events[-1]
-    assert "Command timed out after 0.5s (the role's tool_timeout)" in result.output
+    assert "Command timed out after 0.5s (its timeout)" in result.output
 
 
-def test_the_model_cannot_raise_the_limit(tmp_path):
-    """``timeout`` is not in the tool schema; a model that sends one anyway is
-    overridden by the role's."""
-    harness = _bare_harness(tmp_path, tool_timeout=0.5)
+def test_the_models_own_timeout_wins_over_the_roles(tmp_path):
+    """``timeout`` in the call is the command's limit; the role's only applies
+    when the model sets none."""
+    harness = _bare_harness(tmp_path, tool_timeout=30)
 
-    events, _messages = run_harness_tool_call(harness, _bash_call("sleep 5", timeout=999))
+    events, _messages = run_harness_tool_call(harness, _bash_call("sleep 5", timeout=0.5))
 
     assert "timed out after 0.5s" in events[-1].output
 

@@ -254,3 +254,45 @@ def test_a_killed_one_ends_as_killed(tmp_path):
 
     [ended] = [e for e in told if isinstance(e, events.BackgroundEnded)]
     assert ended.outcome == "killed" and ended.code is None
+
+
+def test_the_models_own_timeout_wins_and_none_means_no_limit(tmp_path):
+    """``timeout`` in the call is the command's limit; without it, the role's
+    (none by default)."""
+    harness, _ = _harness(tmp_path, [
+        _calls(("c1", "bash", {"command": "echo early; sleep 30", "background": True, "timeout": 0.5}),
+               ("c2", "bash", {"command": "sleep 30", "background": True})),
+        Chunk(text="ok"),
+    ], timeout=0)
+
+    async def scenario():
+        first = await _collect(harness.chat("go"))
+        for _ in range(100):
+            if harness.background_waiting():
+                break
+            await asyncio.sleep(0.05)
+        running = [job.id for job in harness.running_tools()]
+        notes = list(harness._background_notes)
+        harness.kill_background()
+        return first, running, notes
+
+    first, running, notes = asyncio.run(scenario())
+
+    results = {e.id: e.output for e in first if isinstance(e, events.ToolResult)}
+    assert "killed after 0.5s (its timeout)" in results["c1"]
+    assert "killed after" not in results["c2"]                  # no limit
+    [(label, text)] = notes
+    assert label.startswith("bg1") and "timed out after 0.5s" in text
+    assert running == ["c2"]                                    # still running, no limit
+
+
+def test_a_foreground_command_takes_the_models_timeout(tmp_path):
+    harness, _ = _harness(tmp_path, [
+        _calls(("c1", "bash", {"command": "sleep 30", "timeout": 0.5})),
+        Chunk(text="ok"),
+    ], timeout=0)
+
+    events_ = asyncio.run(_collect(harness.chat("go")))
+
+    [result] = [e for e in events_ if isinstance(e, events.ToolResult)]
+    assert "timed out after 0.5s" in result.output

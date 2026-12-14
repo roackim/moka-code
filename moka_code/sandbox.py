@@ -553,7 +553,7 @@ class SandboxProcess:
             await self.stop()
             raise SandboxProcessError(f"worker is not accepting requests: {e}")
 
-        # A bash command carries its own limit (the role's ``tool_timeout``, enforced
+        # A bash command carries its own limit (the model's or the role's, enforced
         # by the worker); the request limit only catches a worker that hangs.
         limit: Optional[float] = self.timeout
         if tool == "bash" and isinstance(args.get("timeout"), (int, float)):

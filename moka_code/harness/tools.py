@@ -442,9 +442,9 @@ def _edit_tool(toolset: MinimalToolset, path: str, search: str, replace: str) ->
 
 async def _bash_tool_async(toolset: MinimalToolset, command: str, on_output=None,
                            timeout: float = DEFAULT_TOOL_TIMEOUT, background: bool = False) -> str:
-    # ``timeout`` is the harness's (the role's ``tool_timeout``), never the model's:
-    # it is not in the tool schema. ``background`` only says who may kill it; the
-    # harness is the one that does not wait (``Harness._start_background``).
+    # ``timeout``: the model's own, else the role's (``Harness._bash_timeout``).
+    # ``background`` only says who may kill it; the harness is the one that does
+    # not wait (``Harness._start_background``).
     try:
         return await toolset.run_async(command, timeout=timeout, on_output=on_output,
                                        background=background)
@@ -468,6 +468,10 @@ async def _bash_tool_async(toolset: MinimalToolset, command: str, on_output=None
             "background": {
                 "type": "boolean",
                 "description": "Don't wait: the output comes in a later message when it ends",
+            },
+            "timeout": {
+                "type": "number",
+                "description": "Seconds before it is killed (none if left out)",
             },
         },
         "required": ["command"],
