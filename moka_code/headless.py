@@ -522,8 +522,9 @@ def run_shell(args) -> int:
     With a command (``moka shell -- CMD...``), that command instead, without
     a TTY: its output piped, its exit code moka's. In podman and docker,
     both run in the container the sandbox's chats share in the project
-    (``sandbox.shared_container``), started when none runs. ``--keep`` is
-    the same (what it asked for is the default)."""
+    (``sandbox.shared_container``), started when none runs (``--no-start``:
+    exit 3 instead). ``--keep`` is the same (what it asked for is the
+    default)."""
     from moka_code import projects
     from moka_code.harness.harness import _sandbox_problem
     from moka_code.sandbox import (CONTAINER_RUNTIMES, SandboxProcessError, container_running,
@@ -546,7 +547,11 @@ def run_shell(args) -> int:
             raise SetupError(f'unknown sandbox "{name}"' + (f": {why}" if why else ""))
         spec = entry.to_spec()
         shared = shared_container(spec, workspace) if spec.runtime in CONTAINER_RUNTIMES else None
-        if shared is None or not container_running(spec.runtime, shared[0]):
+        running = shared is not None and container_running(spec.runtime, shared[0])
+        if shared is not None and not running and getattr(args, "no_start", False):
+            _say(f"sandbox {name} is stopped")
+            return 3
+        if not running:
             problem = _sandbox_problem(spec, name)
             if problem:
                 raise SetupError(f"sandbox {name}: {problem}")

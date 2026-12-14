@@ -80,6 +80,9 @@ def _parser() -> argparse.ArgumentParser:
                        help="the default now: podman and docker always run in the container "
                             "the sandbox's chats share (started when none runs; it stops "
                             "itself after 10 minutes unused)")
+    shell.add_argument("--no-start", action="store_true",
+                       help="podman, docker: exit 3 when the sandbox's container is not "
+                            "running, rather than start it")
     shell.add_argument("run", nargs=argparse.REMAINDER, metavar="-- COMMAND",
                        help="run this command instead of a shell, without a TTY; its exit "
                             "code is moka's")
