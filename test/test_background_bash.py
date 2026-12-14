@@ -202,3 +202,55 @@ def test_the_ui_starts_the_turn_when_idle_and_shows_the_note(tmp_path, monkeypat
     _rebuild_ui_from_history(restored, harness.history)
     assert any(m.base_text.startswith("bg1 exited with code 0")
                for m in restored.chat_history_panel.messages)
+
+
+def test_its_output_and_its_end_are_told_as_they_come(tmp_path):
+    """``on_background_event``: the output as ``ToolOutput`` with the call's
+    id, then ``BackgroundEnded`` at once, before any turn takes the note."""
+    harness, _ = _harness(tmp_path, [
+        _calls(("c1", "bash", {"command": "echo one; sleep 0.2; echo two; exit 3", "background": True})),
+        Chunk(text="started"),
+    ])
+    told = []
+    harness.on_background_event = told.append
+
+    async def scenario():
+        await _collect(harness.chat("go"))
+        for _ in range(100):
+            if any(isinstance(e, events.BackgroundEnded) for e in told):
+                break
+            await asyncio.sleep(0.05)
+
+    asyncio.run(scenario())
+
+    output = "".join(e.data for e in told if isinstance(e, events.ToolOutput))
+    assert all(e.id == "c1" for e in told if isinstance(e, events.ToolOutput))
+    assert "one" in output and "two" in output
+    [ended] = [e for e in told if isinstance(e, events.BackgroundEnded)]
+    assert told[-1] is ended                                    # the output came first
+    assert (ended.id, ended.job, ended.outcome, ended.code) == ("c1", "bg1", "done", 3)
+    assert ended.how.startswith("exited with code 3 after") and ended.seconds >= 0.2
+    assert harness.background_waiting()                         # the note still waits for a turn
+
+
+def test_a_killed_one_ends_as_killed(tmp_path):
+    harness, _ = _harness(tmp_path, [
+        _calls(("c1", "bash", {"command": "exec sleep 30", "background": True})),
+        Chunk(text="ok"),
+    ])
+    told = []
+    harness.on_background_event = told.append
+
+    async def scenario():
+        await _collect(harness.chat("go"))
+        await asyncio.sleep(0.1)
+        assert harness.cancel_tool("c1")
+        for _ in range(100):
+            if told:
+                break
+            await asyncio.sleep(0.05)
+
+    asyncio.run(scenario())
+
+    [ended] = [e for e in told if isinstance(e, events.BackgroundEnded)]
+    assert ended.outcome == "killed" and ended.code is None

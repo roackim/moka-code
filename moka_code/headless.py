@@ -669,6 +669,8 @@ class Driver:
         self._compact = False                       # a ``compact`` asked for
         self._wake = asyncio.Event()
         harness.on_background_done = self._wake.set
+        # A background command's output and end, told as they come (between turns too).
+        harness.on_background_event = emit
 
     # -- commands ------------------------------------------------------------
 

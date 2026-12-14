@@ -214,6 +214,22 @@ class BackgroundDone:
 
 
 @dataclass
+class BackgroundEnded:
+    """A background bash command (the call ``id``, ``job`` ``bg1``…) ended,
+    sent at once, outside any turn (its note joins the conversation later,
+    as ``BackgroundDone``). ``outcome``: ``"done"`` (exited, ``code``),
+    ``"failed"`` (a timeout or a tool error) or ``"killed"``; ``how`` says
+    it in words, ``seconds`` how long it ran. While it runs its output comes
+    as ``ToolOutput`` events with its call's ``id``."""
+    id: str
+    job: str
+    outcome: str
+    how: str
+    seconds: float
+    code: Optional[int] = None
+
+
+@dataclass
 class UserMessage:
     """A user message, in a replayed conversation (``moka replay``, never
     yielded by the harness: live, the driver sent it). ``images``: each
@@ -263,7 +279,7 @@ class TurnEnded:
 
 
 Event = Union[
-    Start, Steered, BackgroundDone, Token, Reasoning, ToolCallDraft, ToolCall, PermissionRequest,
+    Start, Steered, BackgroundDone, BackgroundEnded, Token, Reasoning, ToolCallDraft, ToolCall, PermissionRequest,
     Questions, ToolStarted, ToolOutput, ToolResult, Usage, Error, Notice,
     CompactionStarted, CompactionText, Compacted, CompactionFailed, Done, Ready, TurnEnded,
     UserMessage, ContextEstimate,

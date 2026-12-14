@@ -174,6 +174,9 @@ class Harness:
         self._background_count = 0
         self._background_notes: List[Tuple[str, str]] = []
         self.on_background_done = None
+        # Called with the events of background commands, outside the turns:
+        # their output (``ToolOutput``) and their end (``BackgroundEnded``).
+        self.on_background_event = None
         # USD spent on this conversation, when the provider reports costs
         # (None until one does, so local servers show nothing).
         self.conversation_cost: Optional[float] = None
@@ -628,9 +631,17 @@ class Harness:
         job_id = f"bg{self._background_count}"
         pieces: List[tuple] = []
         timeout = self.role.tool_timeout
+        loop = asyncio.get_running_loop()
+
+        def on_output(stream: str, data: str) -> None:
+            pieces.append((stream, data))
+            if self.on_background_event is not None:
+                # From the tool's thread, maybe: told on the loop.
+                loop.call_soon_threadsafe(self._background_event, events.ToolOutput(
+                    id=tool_call_id, name="bash", stream=stream, data=data))
+
         task = asyncio.ensure_future(self.tools_map["bash"].execute(
-            on_output=lambda stream, data: pieces.append((stream, data)),
-            **{**args, "timeout": timeout}))
+            on_output=on_output, **{**args, "timeout": timeout}))
         job = RunningTool(tool_call_id, "bash", args, time.monotonic(), task, job=job_id)
         self._background[tool_call_id] = job
         task.add_done_callback(lambda _task: self._background_ended(job, pieces))
@@ -645,17 +656,22 @@ class Harness:
         task = job.task
         seconds = f"{job.elapsed:.0f}s"
         output = _format_pieces(pieces)
+        code: Optional[int] = None
         if job.cancelled or task.cancelled():
-            how = f"was killed by the user after {seconds}"
+            outcome, how = "killed", f"was killed by the user after {seconds}"
         elif task.exception() is not None:
-            how = f"failed after {seconds}: {self._error_text(task.exception())}"
+            outcome, how = "failed", f"failed after {seconds}: {self._error_text(task.exception())}"
         else:
             result = str(task.result())
-            code = re.search(r"\[exit:(-?\d+)\]\s*$", result)
-            if code:
-                how, output = f"exited with code {code.group(1)} after {seconds}", result
+            found = re.search(r"\[exit:(-?\d+)\]\s*$", result)
+            if found:
+                code = int(found.group(1))
+                outcome, how, output = "done", f"exited with code {code} after {seconds}", result
             else:                                   # a timeout or a tool error
-                how = f"ended after {seconds}: {result}"
+                outcome, how = "failed", f"ended after {seconds}: {result}"
+        self._background_event(events.BackgroundEnded(
+            id=job.id, job=job.job, outcome=outcome, how=how,
+            seconds=round(job.elapsed, 1), code=code))
         command = " ".join(str(job.args.get("command", "")).split())
         label = f"{job.job} {how} · {command[:60]}"
         text = (f"<system-reminder>\nBackground command {job.job} ({command}) {how}.\n"
@@ -663,6 +679,16 @@ class Harness:
         self._background_notes.append((label, elide(text)))
         if self.on_background_done is not None:
             self.on_background_done()
+
+    def _background_event(self, event) -> None:
+        """Tell the UI about a background command (``on_background_event``);
+        its failure never reaches the command."""
+        if self.on_background_event is None:
+            return
+        try:
+            self.on_background_event(event)
+        except Exception:
+            logger.warning("A background event was not told", exc_info=True)
 
     def background_waiting(self) -> bool:
         """A background command's note waits for a turn to take it."""

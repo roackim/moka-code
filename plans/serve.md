@@ -80,6 +80,13 @@ bytes too, as `image.data` (base64): the driver may run elsewhere.
 A turn can start without a `prompt`: a background command that ends while
 idle starts one (its `BackgroundDone` comes first), as in the TUI.
 
+A background command (`bash` with `background: true`) is told as it goes,
+between turns too: its output as `ToolOutput` events with its call's `id`,
+and its end at once as **`BackgroundEnded`**: `id`, `job` (`bg1`…),
+`outcome` = `done` | `failed` | `killed`, `how` (in words), `seconds`,
+`code` (when it exited). Its note joins the conversation later, at the
+next step, as `BackgroundDone`. `kill` with its call's `id` stops it.
+
 ## Saving
 
 `--save FILE` is written at each step (a history entry added, a tool call

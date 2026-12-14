@@ -221,6 +221,10 @@ def test_a_background_command_ending_while_idle_starts_a_turn(tmp_path):
         client.send(1, "prompt", text="go")
         assert await client.turns(2) == ["done", "done"]   # the second one on its own
         assert client.events("BackgroundDone")
+        # Told as it went: its output with its call's id, then its end.
+        assert any(e["id"] == "c1" and "built" in e["data"] for e in client.events("ToolOutput"))
+        [ended] = client.events("BackgroundEnded")
+        assert (ended["id"], ended["job"], ended["outcome"], ended["code"]) == ("c1", "bg1", "done", 0)
         await client.close()
 
     asyncio.run(scenario())
