@@ -611,7 +611,7 @@ def _role_template(role: Role) -> str:
         f"## of the prompt every turn and defeats the server's cache.\n"
         f"preserve_thinking = true\n\n"
         f"## tool_timeout: seconds a bash command may run before it is killed, when the\n"
-        f"## model sets no \`timeout\` of its own (bare and sandbox alike); 0 or -1 = no\n"
+        f"## model sets no `timeout` of its own (bare and sandbox alike); 0 or -1 = no\n"
         f"## limit (the default).\n"
         f"# tool_timeout = 0\n\n"
         f"{_rule('Tools')}\n\n"

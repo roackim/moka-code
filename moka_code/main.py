@@ -77,9 +77,9 @@ def _parser() -> argparse.ArgumentParser:
     shell.add_argument("--sandbox", metavar="NAME",
                        help="the sandbox (default: the project's active one)")
     shell.add_argument("--keep", action="store_true",
-                       help="podman, docker: run the command in a container kept for the "
-                            "sandbox (started when none runs; it stops itself after 10 "
-                            "minutes unused)")
+                       help="the default now: podman and docker always run in the container "
+                            "the sandbox's chats share (started when none runs; it stops "
+                            "itself after 10 minutes unused)")
     shell.add_argument("run", nargs=argparse.REMAINDER, metavar="-- COMMAND",
                        help="run this command instead of a shell, without a TTY; its exit "
                             "code is moka's")

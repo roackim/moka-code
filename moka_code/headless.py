@@ -454,12 +454,14 @@ def run_shell(args) -> int:
     ``MOKA_TERMINAL``, so a moka started in it does not nest.
 
     With a command (``moka shell -- CMD...``), that command instead, without
-    a TTY: its output piped, its exit code moka's. ``--keep``: in podman and
-    docker, in a container kept for the sandbox (``sandbox.kept_container``),
-    started when none runs."""
+    a TTY: its output piped, its exit code moka's. In podman and docker,
+    both run in the container the sandbox's chats share in the project
+    (``sandbox.shared_container``), started when none runs. ``--keep`` is
+    the same (what it asked for is the default)."""
     from moka_code import projects
     from moka_code.harness.harness import _sandbox_problem
-    from moka_code.sandbox import CONTAINER_RUNTIMES, build_argv, kept_container, shell_argv
+    from moka_code.sandbox import (CONTAINER_RUNTIMES, SandboxProcessError, container_running,
+                                   in_sandbox, shared_container)
 
     workspace = os.getcwd()
     command = list(args.run or [])
@@ -477,48 +479,25 @@ def run_shell(args) -> int:
             why = next((e for e in errors if f"'{name}'" in e), None)
             raise SetupError(f'unknown sandbox "{name}"' + (f": {why}" if why else ""))
         spec = entry.to_spec()
-        kept = kept_container(spec, workspace, command) if (
-            command and args.keep and spec.runtime in CONTAINER_RUNTIMES) else None
-        if kept is None or not _running(spec.runtime, kept[0]):
+        shared = shared_container(spec, workspace) if spec.runtime in CONTAINER_RUNTIMES else None
+        if shared is None or not container_running(spec.runtime, shared[0]):
             problem = _sandbox_problem(spec, name)
             if problem:
                 raise SetupError(f"sandbox {name}: {problem}")
     except SetupError as exc:
         _say(str(exc))
         return 2
-    if kept is not None:
-        container, start, argv = kept
-        if not _running(spec.runtime, container):
-            import subprocess
-
-            started = subprocess.run(start, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.PIPE, text=True)
-            # Another moka may have started it meanwhile.
-            if started.returncode != 0 and not _running(spec.runtime, container):
-                _say(f"sandbox {name}: {started.stderr.strip()}")
-                return 1
-    elif command:
-        argv = build_argv(spec, workspace, command=command, tty=False)
-    else:
-        argv = shell_argv(spec, workspace)
+    try:
+        argv = in_sandbox(spec, workspace, command or None)
+    except SandboxProcessError as exc:
+        _say(f"sandbox {name}: {exc}")
+        return 1
     env = {**os.environ, "MOKA_TERMINAL": str(os.getpid())}
     try:
         os.execvpe(argv[0], argv, env)
     except OSError as exc:
         _say(f"{argv[0]}: {exc.strerror}")
         return 127
-
-
-def _running(runtime: str, name: str) -> bool:
-    """Whether the container ``name`` runs (podman, docker)."""
-    import subprocess
-
-    try:
-        done = subprocess.run([runtime, "container", "inspect", "-f", "{{.State.Running}}", name],
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return done.returncode == 0 and done.stdout.strip() == "true"
 
 
 # -- the conversation: setup, saving, closing ------------------------------------

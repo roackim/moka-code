@@ -275,6 +275,10 @@ def build_argv(
     raise ValueError(f"Unknown container runtime: {spec.runtime!r}")
 
 
+#: A container's interactive shell: bash when the image has it, else ``sh``.
+CONTAINER_SHELL = ["/bin/sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"]
+
+
 def shell_argv(spec: ContainerSpec, workspace: str | Path) -> list[str]:
     """An interactive shell inside ``spec``'s sandbox, where the tools run.
 
@@ -283,36 +287,108 @@ def shell_argv(spec: ContainerSpec, workspace: str | Path) -> list[str]:
     if spec.runtime == "bubblewrap":
         shell = ["/bin/bash"] if Path("/bin/bash").exists() else ["/bin/sh"]
     else:
-        shell = ["/bin/sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"]
+        shell = CONTAINER_SHELL
     return build_argv(spec, workspace, command=shell)
 
 
-#: A kept container stops itself once unused for this long (seconds; it checks
-#: as often).
-KEPT_IDLE = 600
-#: Touched by each command run in a kept container; its idle loop removes it.
-_KEPT_MARK = "/tmp/.moka-used"
+#: A shared container stops itself once nothing has used it for this long
+#: (seconds; it checks as often).
+SHARED_IDLE = 600
+#: Touched while something runs in a shared container; its idle loop removes it.
+_USED_MARK = "/tmp/.moka-used"
+#: How often a program running in a shared container says so (seconds).
+_HEARTBEAT = 60
 
 
-def kept_container(spec: ContainerSpec, workspace: str | Path,
-                   command: list[str]) -> tuple[str, list[str], list[str]]:
-    """``(name, start, run)`` to run ``command`` in a container kept for this
-    sandbox and project (podman, docker): ``start`` starts it, detached, with
-    the same mounts, network and limits as the tools; ``run`` runs ``command``
-    in it (``exec``). The name follows what it runs: a sandbox file changed, a
-    new container. It stops itself (and is removed) after ``KEPT_IDLE``
-    seconds with no command; nothing has to stop it.
+def shared_container(spec: ContainerSpec, workspace: str | Path, *,
+                     worker: str | Path | None = None) -> tuple[str, list[str]]:
+    """``(name, start)`` of the container a sandbox's chats and terminals
+    share in a project (podman, docker): ``start`` starts it, detached, with
+    the sandbox's mounts, network, ports and limits; each worker and shell
+    then runs in it (``exec_argv``). The name follows what it runs (the
+    sandbox's flags, the project, the image as built, the worker's code): a
+    sandbox file changed or its image rebuilt, a new container (the old one
+    idles out once its chats are done with it). It stops itself (and is removed) once nothing has run
+    in it for ``SHARED_IDLE`` seconds; nothing has to stop it.
     """
     import hashlib
 
-    idle = (f"touch {_KEPT_MARK}; while sleep {KEPT_IDLE}; do "
-            f"[ -e {_KEPT_MARK} ] || exit 0; rm -f {_KEPT_MARK}; done")
-    start = build_argv(spec, workspace, command=["sh", "-c", idle], tty=False)
-    name = "moka-kept-" + hashlib.sha256("\0".join(start).encode()).hexdigest()[:16]
+    idle = (f"touch {_USED_MARK}; while sleep {SHARED_IDLE}; do "
+            f"[ -e {_USED_MARK} ] || exit 0; rm -f {_USED_MARK}; done")
+    worker = Path(worker).resolve() if worker is not None else worker_path()
+    start = build_argv(spec, workspace, worker, command=["sh", "-c", idle], tty=False)
+    digest = hashlib.sha256("\0".join(start).encode())
+    try:
+        digest.update(worker.read_bytes())       # moka updated: a new container
+    except OSError:
+        pass
+    digest.update(_image_id(spec).encode())
+    name = "moka-" + digest.hexdigest()[:16]
     start[2:3] = ["-d", "--name", name]       # ``run -i`` → ``run -d --name``
-    run = [spec.runtime, "exec", "-i", "-w", "/workspace", name,
-           "sh", "-c", f'touch {_KEPT_MARK}; exec "$@"', "sh", *command]
-    return name, start, run
+    return name, start
+
+
+def in_sandbox(spec: ContainerSpec, workspace: str | Path, command: Optional[Sequence[str]] = None) -> list[str]:
+    """``command`` (none: an interactive shell, with a TTY) where ``spec``'s
+    tools run: in podman and docker, the shared container, started first
+    (``SandboxProcessError`` when it cannot be); else a sandbox of its own."""
+    if spec.runtime not in CONTAINER_RUNTIMES:
+        return build_argv(spec, workspace, command=list(command), tty=False) if command else shell_argv(spec, workspace)
+    name, start = shared_container(spec, workspace)
+    start_shared(spec.runtime, name, start)
+    return exec_argv(spec, name, list(command) if command else CONTAINER_SHELL, tty=not command)
+
+
+def _image_id(spec: ContainerSpec) -> str:
+    """The id of ``spec``'s image as the runtime has it ("" when it cannot say)."""
+    try:
+        done = subprocess.run([spec.runtime, "image", "inspect", "-f", "{{.Id}}", spec.image or DEFAULT_IMAGE],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def exec_argv(spec: ContainerSpec, name: str, command: Sequence[str], *, tty: bool = False) -> list[str]:
+    """``command`` run in the shared container ``name``, in /workspace; while
+    it runs, it keeps the container from idling out."""
+    alive = (f'p=$$; (while kill -0 "$p" 2>/dev/null; do touch {_USED_MARK}; sleep {_HEARTBEAT}; done) '
+             '</dev/null >/dev/null 2>&1 & exec "$@"')
+    return [spec.runtime, "exec", "-it" if tty else "-i", "-w", "/workspace", name,
+            "sh", "-c", alive, "sh", *command]
+
+
+def container_running(runtime: str, name: str) -> bool:
+    """Whether the container ``name`` runs (podman, docker)."""
+    try:
+        done = subprocess.run([runtime, "container", "inspect", "-f", "{{.State.Running}}", name],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0 and done.stdout.strip() == "true"
+
+
+def start_shared(runtime: str, name: str, start: Sequence[str]) -> None:
+    """Start the shared container ``name`` unless it runs; another moka may
+    start it meanwhile, or one idling out still hold its name a moment
+    (tried again). ``SandboxProcessError`` with the runtime's words when it
+    cannot."""
+    import time
+
+    error = ""
+    for attempt in range(3):
+        if container_running(runtime, name):
+            return
+        try:
+            done = subprocess.run(list(start), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise SandboxProcessError(f"the sandbox's container did not start: {exc}") from None
+        if done.returncode == 0 or container_running(runtime, name):
+            return
+        error = done.stderr.strip()
+        time.sleep(0.5 * (attempt + 1))
+    raise SandboxProcessError(f"the sandbox's container did not start: {error or 'no reason given'}")
 
 
 def runtime_available(spec: ContainerSpec) -> bool:
@@ -447,9 +523,12 @@ class SandboxProcess:
         cwd: str | None = None,
         timeout: float = DEFAULT_REQUEST_TIMEOUT,
         on_stderr: Optional[Callable[[str], None]] = None,
+        prepare: Optional[Callable[[], None]] = None,
     ):
         self.command = list(command)
         self.cwd = cwd
+        #: Run (in a thread) before each start: the shared container started.
+        self.prepare = prepare
         self.timeout = timeout
         self.on_stderr = on_stderr
         self._proc: Optional[asyncio.subprocess.Process] = None
@@ -474,15 +553,17 @@ class SandboxProcess:
         timeout: float | None = None,
         on_stderr: Optional[Callable[[str], None]] = None,
     ) -> "SandboxProcess":
+        limit = timeout if timeout is not None else DEFAULT_REQUEST_TIMEOUT
+        if spec.runtime in CONTAINER_RUNTIMES:
+            # In the container the sandbox's chats and terminals share in this
+            # project, started when none runs (``shared_container``).
+            name, start = shared_container(spec, workspace, worker=worker)
+            command = exec_argv(spec, name, [interpreter or "python3", WORKER_INSIDE])
+            return cls(command, timeout=limit, on_stderr=on_stderr,
+                       prepare=lambda: start_shared(spec.runtime, name, start))
         command = build_argv(spec, workspace, worker, interpreter=interpreter)
-        # Containers set their own -w; a direct/bwrap run needs the cwd.
-        cwd = None if spec.runtime in CONTAINER_RUNTIMES else str(Path(workspace))
-        return cls(
-            command,
-            cwd=cwd,
-            timeout=timeout if timeout is not None else DEFAULT_REQUEST_TIMEOUT,
-            on_stderr=on_stderr,
-        )
+        # A direct/bwrap run needs the cwd.
+        return cls(command, cwd=str(Path(workspace)), timeout=limit, on_stderr=on_stderr)
 
     @property
     def running(self) -> bool:
@@ -498,6 +579,8 @@ class SandboxProcess:
                 await self._spawn()
 
     async def _spawn(self) -> None:
+        if self.prepare is not None:
+            await asyncio.to_thread(self.prepare)
         self._proc = await asyncio.create_subprocess_exec(
             *self.command,
             cwd=self.cwd,
@@ -811,6 +894,11 @@ __all__ = [
     "containerfile_starter",
     "SandboxProcess",
     "SandboxTransport",
-    "kept_container",
-    "KEPT_IDLE",
+    "shared_container",
+    "in_sandbox",
+    "CONTAINER_SHELL",
+    "exec_argv",
+    "start_shared",
+    "container_running",
+    "SHARED_IDLE",
 ]

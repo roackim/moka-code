@@ -517,7 +517,9 @@ async def sandbox_stop(ui: ChatUIProtocol, _args: List[str]) -> None:
 
 async def sandbox_terminal(ui: ChatUIProtocol, _args: List[str]) -> None:
     """A shell in the active sandbox: same mounts, network and limits as tools."""
-    from moka_code.sandbox import shell_argv
+    import asyncio
+
+    from moka_code.sandbox import SandboxProcessError, in_sandbox
 
     spec = getattr(getattr(ui.agent, "transport", None), "spec", None)
     if spec is None:
@@ -526,7 +528,12 @@ async def sandbox_terminal(ui: ChatUIProtocol, _args: List[str]) -> None:
             "(or use /terminal for a host shell).",
             msg_type=SysMsgError(), title="sandbox")
         return
-    await open_shell(ui, shell_argv(spec, _workspace(ui)), f"{spec.runtime} sandbox")
+    try:
+        argv = await asyncio.to_thread(in_sandbox, spec, _workspace(ui))
+    except SandboxProcessError as exc:
+        ui.chat_history_panel.add_message(str(exc), msg_type=SysMsgError(), title="sandbox")
+        return
+    await open_shell(ui, argv, f"{spec.runtime} sandbox")
 
 
 async def sandbox_start(ui: ChatUIProtocol, args: List[str]) -> None:

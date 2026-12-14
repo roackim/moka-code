@@ -111,6 +111,24 @@ out-of-tree interpreter it binds that prefix. Worker stderr is surfaced in the
 failure message (and to the debug stream), so a bad image or missing interpreter
 is diagnosable.
 
+## One container per sandbox and project (podman, docker)
+
+Since 2026-12-14, a container sandbox's chats and terminals share one
+container per sandbox and project (`shared_container`): started detached
+(`run -d --name moka-<hash>`, the sandbox's flags whole, `-p` included) with
+an idle loop as its process 1; each worker (`SandboxProcess.from_spec`: its
+`prepare` starts the container when none runs, `start_shared`) and each shell
+(`in_sandbox`: `moka shell`, `/sandbox terminal`) is `exec`'d in it
+(`exec_argv`), with a heartbeat touching `/tmp/.moka-used` every 60 s while it
+runs; the loop exits (`--rm`) once a `SHARED_IDLE` (600 s) passes without one.
+The name hashes the start command, the worker's code and the image's id: a
+changed sandbox file, a moka update or a rebuilt image gives a new container
+to what starts next. Killing a worker (`podman exec`'s client) gives it EOF:
+it kills its commands and exits; the container and the others go on. Before,
+each worker was its own `run -i --rm` container, so a published port worked
+in the first only (MOKA_ISSUES in mokaccino, 2026-12-14). bubblewrap and
+`none` are unchanged: a process each.
+
 ## Tool-call timeout
 
 The model's own **`timeout`** in a `bash` call (seconds, in the tool schema),
@@ -223,7 +241,7 @@ completion come from the framework (see [ui.md](./ui.md)):
 | `/sandbox remove <name>` | *Remove* / *Cancel* picker, then unlink the file (stops it first when active; a dockerfile next to it stays) |
 | `/sandbox copy <name> <global\|local> <new-name>` | copy a sandbox into the other (or same) scope |
 | `/sandbox start [name]` | activate; no name opens a picker (tagged `global`/`local`); missing image offers *Build now* / *Cancel* |
-| `/sandbox restart` | re-read the active sandbox's file and start a fresh container from its **current** image (never rebuilds: that is `build`). Checked like `start` first (a missing runtime/image leaves the running one alone); the old worker gets `shutdown` and is waited for (its `--rm` container exits), then the new one starts on the next tool call |
+| `/sandbox restart` | re-read the active sandbox's file and start a fresh worker (podman/docker: in the shared container; a rebuilt image or changed file names a new one) from its **current** image (never rebuilds: that is `build`). Checked like `start` first (a missing runtime/image leaves the running one alone); the old worker gets `shutdown` and is waited for (its `--rm` container exits), then the new one starts on the next tool call |
 | `/sandbox build <name>` | build the image in the background (a job line on the notice band: spinner, clock, latest output; the output streams to activity; does not activate). A failure posts `build <name> failed (exit N): <cause> → /sandbox edit <name> image`, the cause being the last output line mentioning an error that is not the runtime's closing summary (`_failure_line`, a heuristic), with the last 40 lines behind a click; a success posts `built <name> in 2m03s (image …)` for a few seconds |
 | `/sandbox stop` | deactivate (back to in-process) |
 | `/sandbox terminal` | shell inside the active sandbox (same mounts/network/limits as the tools); `exit` returns |

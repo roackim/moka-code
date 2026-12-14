@@ -59,6 +59,16 @@ Choose the runtime you want:
 /sandbox create dev docker
 ```
 
+## One container per sandbox and project
+
+With podman or docker, every conversation and terminal using a sandbox in a
+project runs in the same container: it starts with the first of them and stops
+itself once nothing has run in it for 10 minutes. So they see each other's
+processes and `/tmp`, a published port (`-p` in `run_args`) works, and the
+next conversation starts at once. A changed sandbox file or a rebuilt image
+gives a new container to what starts next; the old one stops once its
+conversations are done with it.
+
 ## Everyday commands
 
 | Command | What it does |
@@ -66,7 +76,7 @@ Choose the runtime you want:
 | `/sandbox` | Pick a sandbox or show the subcommands |
 | `/sandbox start [name]` | Activate a sandbox |
 | `/sandbox stop` | Deactivate it and use in-process tools |
-| `/sandbox restart` | Restart the active sandbox from its current image |
+| `/sandbox restart` | Restart this conversation's tool worker (a rebuilt image: in a new container) |
 | `/sandbox terminal` | Open a shell inside the active sandbox |
 | `/sandbox build <name>` | Build the sandbox image from its Dockerfile |
 | `/sandbox edit [name] [runcfg\|image]` | Edit a sandbox's `.toml` (`runcfg`, the default) or its image's Containerfile/Dockerfile (`image`) |

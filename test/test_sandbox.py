@@ -10,6 +10,7 @@ import sys
 import pytest
 
 from conftest import wait_until
+from moka_code import sandbox as sandbox_module
 from moka_code.harness.tools import InProcessTransport, MinimalToolset
 from moka_code.sandbox import (
     ContainerSpec,
@@ -24,7 +25,8 @@ from moka_code.sandbox import (
     default_base_args,
     containerfile_starter,
     image_present,
-    kept_container,
+    exec_argv,
+    shared_container,
     run_build,
     runtime_available,
     worker_path,
@@ -79,23 +81,41 @@ def test_a_command_without_a_tty_is_piped(tmp_path):
     assert argv[:3] == ["podman", "run", "-i"] and argv[-3:] == ["img", "git", "status"]
 
 
-def test_a_kept_container_runs_as_the_tools_and_idles_out(tmp_path):
+def test_a_shared_container_runs_as_the_tools_and_idles_out(tmp_path):
     spec = ContainerSpec("podman", "img")
-    name, start, run = kept_container(spec, tmp_path, ["git", "status"])
-    assert name.startswith("moka-kept-")
+    name, start = shared_container(spec, tmp_path)
+    assert name.startswith("moka-")
     assert start[:5] == ["podman", "run", "-d", "--name", name]
     tools = build_argv(spec, tmp_path)
     for flag in ("--rm", "--read-only", "--cap-drop=all", "--network=none", f"{tmp_path}:/workspace:Z"):
         assert flag in start and flag in tools
     assert "while sleep 600" in start[-1]
+    run = exec_argv(spec, name, ["git", "status"])
     assert run[:6] == ["podman", "exec", "-i", "-w", "/workspace", name]
     assert run[-2:] == ["git", "status"]
-    # The same sandbox and project: the same container, whatever the command.
-    assert kept_container(spec, tmp_path, ["ls"])[0] == name
+    assert "touch /tmp/.moka-used" in run[-4]                 # keeps it alive while it runs
+    assert exec_argv(spec, name, ["sh"], tty=True)[2] == "-it"
+    # The same sandbox and project: the same container.
+    assert shared_container(spec, tmp_path)[0] == name
     # Another network, image or project: another one.
-    assert kept_container(ContainerSpec("podman", "img", network=True), tmp_path, ["ls"])[0] != name
-    assert kept_container(ContainerSpec("podman", "other"), tmp_path, ["ls"])[0] != name
-    assert kept_container(spec, tmp_path / "x", ["ls"])[0] != name
+    assert shared_container(ContainerSpec("podman", "img", network=True), tmp_path)[0] != name
+    assert shared_container(ContainerSpec("podman", "other"), tmp_path)[0] != name
+    assert shared_container(spec, tmp_path / "x")[0] != name
+
+
+def test_a_chats_worker_runs_in_the_shared_container(tmp_path, monkeypatch):
+    """A container sandbox's worker is exec'd in the shared container, started
+    first when none runs; a published port is the container's, once."""
+    spec = ContainerSpec("podman", "img", run_args=("-p", "127.0.0.1:8100:8100"))
+    started = []
+    monkeypatch.setattr(sandbox_module, "start_shared", lambda runtime, name, start: started.append((name, start)))
+    proc = SandboxProcess.from_spec(spec, tmp_path)
+    name, start = shared_container(spec, tmp_path)
+    assert proc.command[:6] == ["podman", "exec", "-i", "-w", "/workspace", name]
+    assert proc.command[-2:] == ["python3", "/opt/moka_worker.py"]
+    assert "-p" not in proc.command and "-p" in start
+    proc.prepare()
+    assert started == [(name, start)]
 
 
 def test_build_argv_docker_default_image(tmp_path):
