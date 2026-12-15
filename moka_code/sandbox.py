@@ -469,23 +469,78 @@ def image_present(spec: ContainerSpec) -> bool:
     return proc.returncode == 0
 
 
+def _timestamp(text) -> Optional[float]:
+    """A runtime's RFC 3339 time (nanoseconds, ``Z``) in epoch seconds; ``None``
+    when it does not read."""
+    if not isinstance(text, str):
+        return None
+    # fromisoformat takes at most microseconds.
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text.strip().replace("Z", "+00:00"))
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
+
+
+def _inspect_images(runtime: str, refs: Sequence[str]) -> list[dict]:
+    """``runtime image inspect`` of ``refs``, each ``{"id", "created", "size",
+    "labels"}`` (``created`` in epoch seconds, ``size`` in bytes); those the
+    runtime does not have are left out."""
+    if not refs:
+        return []
+    try:
+        proc = subprocess.run([runtime, "image", "inspect", *refs], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=15)
+        found = json.loads(proc.stdout) if proc.stdout.strip() else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    out = []
+    for one in found if isinstance(found, list) else []:
+        if not isinstance(one, dict):
+            continue
+        size = one.get("Size")
+        labels = one.get("Labels") or (one.get("Config") or {}).get("Labels") or {}
+        out.append({"id": str(one.get("Id", "")), "created": _timestamp(one.get("Created")),
+                    "size": size if isinstance(size, int) else None,
+                    "labels": labels if isinstance(labels, dict) else {}})
+    return out
+
+
+def image_info(spec: ContainerSpec) -> Optional[dict]:
+    """``spec``'s image as the runtime has it: ``{"id", "created", "size"}``
+    (``created`` in epoch seconds, ``size`` in bytes); ``None`` when it has no
+    image (bubblewrap) or the runtime does not have it (not built, not pulled,
+    runtime missing)."""
+    if spec.runtime not in CONTAINER_RUNTIMES or not spec.image:
+        return None
+    found = _inspect_images(spec.runtime, [spec.image])
+    if not found:
+        return None
+    return {key: found[0][key] for key in ("id", "created", "size")}
+
+
 def image_created(spec: ContainerSpec) -> Optional[float]:
     """When ``spec``'s image was built (epoch seconds); ``None`` when it has no
     image to build or the runtime cannot say (not built yet, runtime missing)."""
+    if not spec.dockerfile:
+        return None
+    info = image_info(spec)
+    return info["created"] if info else None
+
+
+def build_stale(spec: ContainerSpec, created: Optional[float] = None) -> Optional[bool]:
+    """Whether ``spec``'s build file changed since its image was built (its
+    ``created``, else asked): a build applies it. ``None`` when there is
+    nothing to compare (no build file, no image yet)."""
     if spec.runtime not in CONTAINER_RUNTIMES or not spec.image or not spec.dockerfile:
         return None
+    if created is None:
+        created = image_created(spec)
+    if created is None:
+        return None
     try:
-        proc = subprocess.run(
-            [spec.runtime, "image", "inspect", spec.image],
-            capture_output=True, text=True, timeout=15,
-        )
-        if proc.returncode != 0:
-            return None
-        created = json.loads(proc.stdout)[0]["Created"]
-        # RFC 3339 with nanoseconds; fromisoformat takes at most microseconds.
-        created = re.sub(r"(\.\d{6})\d+", r"\1", created)
-        return datetime.fromisoformat(created).timestamp()
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
+        return Path(spec.dockerfile).stat().st_mtime > created
+    except OSError:
         return None
 
 
@@ -502,8 +557,42 @@ def build_command(spec: ContainerSpec, workspace: str | Path) -> Optional[list[s
         dockerfile = Path(workspace).resolve() / dockerfile
     # The context is the Containerfile's folder, not the workspace: the workspace
     # is mounted at run time, and a shared image must not depend on the project.
-    return [spec.runtime, "build", "-t", spec.image, "-f", str(dockerfile),
+    # Labelled with the sandbox: its old images (untagged by a rebuild) are found by it (``old_images``).
+    label = ["--label", f"{LABEL_SANDBOX}={spec.name}"] if spec.name else []
+    return [spec.runtime, "build", "-t", spec.image, *label, "-f", str(dockerfile),
             str(dockerfile.parent)]
+
+
+def old_images(runtime: str, sandbox: Optional[str] = None) -> list[dict]:
+    """The images a rebuild left behind (untagged, labelled by ``build_command``)
+    of ``sandbox``, else of every sandbox: each ``{"id", "sandbox", "created",
+    "size"}``. Layers are shared: the sizes do not simply add up. Empty when the
+    runtime cannot say."""
+    label = f"label={LABEL_SANDBOX}" + (f"={sandbox}" if sandbox is not None else "")
+    try:
+        listed = subprocess.run([runtime, "images", "-q", "--no-trunc", "--filter", "dangling=true",
+                                 "--filter", label], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    ids = list(dict.fromkeys(listed.stdout.split())) if listed.returncode == 0 else []
+    return [{"id": one["id"], "sandbox": str(one["labels"].get(LABEL_SANDBOX, "")),
+             "created": one["created"], "size": one["size"]}
+            for one in _inspect_images(runtime, ids)]
+
+
+def remove_images(runtime: str, ids: Sequence[str]) -> list[str]:
+    """Removes the images ``ids`` (one a container still uses stays): those removed."""
+    removed = []
+    for one in ids:
+        try:
+            done = subprocess.run([runtime, "rmi", one], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode == 0:
+            removed.append(one)
+    return removed
 
 
 async def run_build(
@@ -950,7 +1039,12 @@ __all__ = [
     "build_argv",
     "runtime_available",
     "image_present",
+    "image_info",
+    "image_created",
+    "build_stale",
     "build_command",
+    "old_images",
+    "remove_images",
     "run_build",
     "containerfile_name",
     "containerfile_starter",

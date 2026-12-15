@@ -33,7 +33,7 @@ and `default: true` on the current choice.
 | `models` | `server`, `context_window`, `images`, `efforts` |
 | `efforts` | the levels of the model `moka prompt` would use |
 | `roles` | `description`, `tools`, `mcps`, `require_sandbox` |
-| `sandboxes` | `scope`, `type`, `description`, `image`, `image_present` |
+| `sandboxes` | `scope`, `type`, `description`, `image`, `image_present`, `image_size` (bytes), `image_created` (epoch seconds), `build_stale` (its build file changed since the image was built) |
 
 `list models` asks every server (or the one `--server` names) for its
 models. A server that does not answer is reported on stderr and the others

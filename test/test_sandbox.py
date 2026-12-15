@@ -5,7 +5,9 @@ as a local subprocess (the "trivial runtime" that speaks the protocol).
 """
 
 import asyncio
+import json
 import sys
+from datetime import datetime, timezone
 
 import pytest
 
@@ -472,6 +474,89 @@ def test_build_command_podman(tmp_path):
         "podman", "build", "-t", "img",
         "-f", str(tmp_path / "Containerfile.moka"), str(tmp_path),
     ]
+
+
+def test_build_command_labels_the_image_with_its_sandbox(tmp_path):
+    (tmp_path / "gpu.Containerfile").write_text("FROM x\n")
+    spec = ContainerSpec("podman", "moka-gpu", dockerfile="gpu.Containerfile", name="gpu")
+
+    command = build_command(spec, tmp_path)
+
+    assert command[:6] == ["podman", "build", "-t", "moka-gpu", "--label", "moka.sandbox=gpu"]
+
+
+def _inspected(monkeypatch, answers):
+    """``subprocess.run`` answering ``image inspect`` and ``images`` from ``answers``."""
+    import moka_code.sandbox as sandbox
+
+    seen = []
+
+    class _Done:
+        def __init__(self, stdout, code=0):
+            self.stdout, self.returncode, self.stderr = stdout, code, ""
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        for key, answer in answers.items():
+            if key in argv:
+                return _Done(answer)
+        return _Done("", 1)
+
+    monkeypatch.setattr(sandbox.subprocess, "run", run)
+    return seen
+
+
+def test_image_info_reads_size_and_build_time(monkeypatch):
+    from moka_code.sandbox import image_info
+
+    _inspected(monkeypatch, {"inspect": json.dumps([{
+        "Id": "abc", "Size": 2863609079, "Created": "2026-12-14T19:29:15.123456789Z"}])})
+
+    info = image_info(ContainerSpec("podman", "moka-gpu"))
+
+    assert info == {"id": "abc", "size": 2863609079,
+                    "created": datetime(2026, 12, 14, 19, 29, 15, 123456, tzinfo=timezone.utc).timestamp()}
+    assert image_info(ContainerSpec("bubblewrap")) is None
+
+
+def test_image_info_none_when_the_image_is_missing(monkeypatch):
+    from moka_code.sandbox import image_info
+
+    _inspected(monkeypatch, {})
+    assert image_info(ContainerSpec("podman", "moka-gpu")) is None
+
+
+def test_build_stale_compares_the_build_file_with_the_image(tmp_path):
+    import os
+
+    from moka_code.sandbox import build_stale
+
+    file = tmp_path / "gpu.Containerfile"
+    file.write_text("FROM x\n")
+    os.utime(file, (1000, 1000))
+    spec = ContainerSpec("podman", "moka-gpu", dockerfile=str(file))
+
+    assert build_stale(spec, created=999) is True
+    assert build_stale(spec, created=1001) is False
+    assert build_stale(ContainerSpec("podman", "moka-gpu"), created=1) is None
+
+
+def test_old_images_are_the_untagged_ones_labelled_with_the_sandbox(monkeypatch):
+    from moka_code.sandbox import old_images
+
+    seen = _inspected(monkeypatch, {
+        "images": "sha256:old1\nsha256:old1\n",
+        "inspect": json.dumps([{"Id": "sha256:old1", "Size": 10, "Created": "2026-12-14T19:29:15Z",
+                                "Labels": {"moka.sandbox": "gpu"}}]),
+    })
+
+    found = old_images("podman", "gpu")
+
+    assert found == [{"id": "sha256:old1", "sandbox": "gpu", "size": 10,
+                      "created": datetime(2026, 12, 14, 19, 29, 15, tzinfo=timezone.utc).timestamp()}]
+    listed = seen[0]
+    assert "dangling=true" in listed and "label=moka.sandbox=gpu" in listed
+    assert seen[1] == ["podman", "image", "inspect", "sha256:old1"]
 
 
 def test_build_command_none_without_dockerfile_or_image(tmp_path):

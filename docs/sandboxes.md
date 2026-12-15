@@ -74,6 +74,12 @@ sandboxes and their containers (running, current or outdated, ports);
 `moka sandbox start|stop|restart NAME` drives one (stop ends what runs in
 it; the next conversation command starts it again).
 
+An image built by moka (`/sandbox build`) is labelled with its sandbox
+(`moka.sandbox=NAME`). A rebuild leaves the old image behind, untagged:
+`moka sandbox prune [NAME] [--dry-run] [--json]` lists those of a sandbox
+(of every sandbox without NAME) and removes them; one a container still
+uses stays.
+
 ## Everyday commands
 
 | Command | What it does |

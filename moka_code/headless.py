@@ -268,7 +268,7 @@ async def _list(args, workspace: str) -> int:
             _say("no role file loads")
 
     else:   # sandboxes
-        from moka_code.sandbox import image_present
+        from moka_code.sandbox import build_stale, image_info
 
         errors: list[str] = []
         project = projects.load_project(workspace, errors)
@@ -279,7 +279,14 @@ async def _list(args, workspace: str) -> int:
                    "description": entry.description, "image": entry.image,
                    "default": name == project.active}
             if args.json:
-                row["image_present"] = image_present(entry.to_spec()) if entry.image else None
+                # One look at the image: there or not, its size, when it was built, and
+                # whether its build file changed since (a build applies it).
+                spec = entry.to_spec()
+                info = image_info(spec) if entry.image else None
+                row["image_present"] = info is not None if entry.image else None
+                row["image_size"] = info["size"] if info else None
+                row["image_created"] = info["created"] if info else None
+                row["build_stale"] = build_stale(spec, info["created"]) if info else None
             rows.append(row)
 
     if args.json:
@@ -465,11 +472,16 @@ def run_sandbox(args) -> int:
         if args.name is not None and args.name not in project.sandboxes:
             why = next((e for e in errors if f"'{args.name}'" in e), None)
             raise SetupError(f'unknown sandbox "{args.name}"' + (f": {why}" if why else ""))
-        if args.action != "status" and args.name is None:
+        if args.action not in ("status", "prune") and args.name is None:
             raise SetupError(f"moka sandbox {args.action}: name the sandbox")
+        if args.dry_run and args.action != "prune":
+            raise SetupError("--dry-run applies to moka sandbox prune")
     except SetupError as exc:
         _say(str(exc))
         return 2
+
+    if args.action == "prune":
+        return _prune_images(args, project)
 
     if args.action == "status":
         names = [args.name] if args.name is not None else sorted(project.sandboxes)
@@ -511,6 +523,35 @@ def run_sandbox(args) -> int:
         except SandboxProcessError as exc:
             _say(f"sandbox {args.name}: {exc}")
             return 1
+    return 0
+
+
+def _prune_images(args, project) -> int:
+    """``moka sandbox prune [NAME] [--dry-run]``: the images rebuilds left
+    behind (untagged, labelled with their sandbox), of NAME or of every
+    sandbox, removed (listed only, with ``--dry-run``). One a container still
+    uses stays."""
+    import shutil
+
+    from moka_code.sandbox import CONTAINER_RUNTIMES, old_images, remove_images
+
+    if args.name is not None:
+        runtime = project.sandboxes[args.name].type
+        runtimes = [runtime] if runtime in CONTAINER_RUNTIMES else []
+    else:
+        runtimes = [one for one in CONTAINER_RUNTIMES if shutil.which(one)]
+    images, removed = [], []
+    for runtime in runtimes:
+        found = [{**one, "runtime": runtime} for one in old_images(runtime, args.name)]
+        images += found
+        if not args.dry_run:
+            removed += remove_images(runtime, [one["id"] for one in found])
+    if args.json:
+        print(json.dumps({"images": images, "removed": removed}))
+    else:
+        for one in images:
+            state = "" if args.dry_run else (" removed" if one["id"] in removed else " kept (in use)")
+            print(f"{one['sandbox'] or '?'} {one['id'][:19]}{state}")
     return 0
 
 

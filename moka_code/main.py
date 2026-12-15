@@ -91,16 +91,20 @@ def _parser() -> argparse.ArgumentParser:
         description="podman and docker: a sandbox's conversations and terminals share "
                     "one container per project. status: each sandbox, its containers "
                     "(running, the current one, ports); start: the current one; stop: "
-                    "all of the sandbox's, what runs in them ending; restart: both. "
-                    "bubblewrap has none (status lists it, start and stop do nothing). "
-                    "Exit 2: no such sandbox, or it is not ready.")
-    sandbox.add_argument("action", choices=("status", "start", "stop", "restart"))
+                    "all of the sandbox's, what runs in them ending; restart: both; "
+                    "prune: the images its rebuilds left behind, removed (those a "
+                    "container uses stay). bubblewrap has none (status lists it, start "
+                    "and stop do nothing). Exit 2: no such sandbox, or it is not ready.")
+    sandbox.add_argument("action", choices=("status", "start", "stop", "restart", "prune"))
     sandbox.add_argument("name", nargs="?", metavar="NAME",
-                         help="the sandbox (status: all of them when left out)")
+                         help="the sandbox (status, prune: all of them when left out)")
     sandbox.add_argument("--json", action="store_true",
                          help='status as one JSON object: {"sandboxes": [{"name", "type", '
                               '"current", "containers": [{"name", "running", "current", '
-                              '"started", "ports"}]}]}')
+                              '"started", "ports"}]}]}; prune: {"images": [{"id", "sandbox", '
+                              '"runtime", "created", "size"}], "removed": [id...]}')
+    sandbox.add_argument("--dry-run", action="store_true",
+                         help="prune: list the old images, remove nothing")
     replay = commands.add_parser(
         "replay", help="print a conversation file's events (JSONL)",
         description="Print a conversation file (--save's) as the events moka serve "
