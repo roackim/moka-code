@@ -88,7 +88,7 @@ Use:
 
 to summarize the conversation, or `/clear` to start a new one. Auto-compaction
 uses `context.compact_at`; a server that does not report a context window cannot
-use automatic compaction.
+use it, but `context.compact_at_tokens` (a number of tokens) still works.
 
 ## An image was rejected
 

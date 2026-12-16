@@ -251,3 +251,61 @@ def test_an_image_counts_by_its_size_not_its_base64(tmp_path):
     harness.history.append({"id": "u2", "role": "user", "content": "", "images": [ref]})
     assert harness.context_estimate() == 105 + expected  # added after the count: still sized
     assert images.tokens({"width": 4000, "height": 3000}) == 1600   # servers downscale
+
+
+# -- a limit in tokens, whichever comes first -----------------------------------
+
+def _limits(monkeypatch, at=0.8, at_tokens=0):
+    from moka_code import settings
+    monkeypatch.setattr(settings.config, "context_compact_at", at)
+    monkeypatch.setattr(settings.config, "context_compact_at_tokens", at_tokens)
+
+
+def _ending_at(prompt_tokens, calls):
+    async def stream(messages, tools=None):
+        calls.append("summary" if _is_summary(messages) else "turn")
+        if _is_summary(messages):
+            yield Chunk(text="the summary")
+        else:
+            yield Chunk(text="done", usage=TokenUsage(prompt_tokens=prompt_tokens, completion_tokens=5))
+    return stream
+
+
+def test_the_token_limit_compacts_first_when_it_is_lower(tmp_path, monkeypatch):
+    _limits(monkeypatch, at=0.8, at_tokens=400)
+    calls = []
+    harness = _harness(tmp_path, 1000, _ending_at(500, calls))       # 50%: under the share, over 400
+
+    _chat(harness)
+
+    assert calls == ["turn", "summary"]
+
+
+def test_the_share_compacts_first_when_it_is_lower(tmp_path, monkeypatch):
+    _limits(monkeypatch, at=0.3, at_tokens=900)
+    calls = []
+    harness = _harness(tmp_path, 1000, _ending_at(500, calls))       # over 30%, under 900
+
+    _chat(harness)
+
+    assert calls == ["turn", "summary"]
+
+
+def test_under_both_limits_nothing_happens(tmp_path, monkeypatch):
+    _limits(monkeypatch, at=0.8, at_tokens=600)
+    calls = []
+    harness = _harness(tmp_path, 1000, _ending_at(500, calls))
+
+    _chat(harness)
+
+    assert calls == ["turn"]
+
+
+def test_the_token_limit_works_with_an_unknown_window(tmp_path, monkeypatch):
+    _limits(monkeypatch, at=0.8, at_tokens=400)
+    calls = []
+    harness = _harness(tmp_path, None, _ending_at(500, calls))
+
+    _chat(harness)
+
+    assert calls == ["turn", "summary"]

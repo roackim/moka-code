@@ -939,7 +939,8 @@ class Harness:
             return
 
         offset = self._get_last_compaction_index() or 0
-        window = self._context_window() or 0
+        # The kept share is of the window; unknown, of the token limit set instead.
+        window = self._context_window() or settings.config.context_compact_at_tokens or 0
         cut = cut_index(effective_history, int(window * settings.config.context_compact_keep))
         head = effective_history[:cut]
         if not head or all(self._is_compaction_message(e) for e in head):
@@ -1037,19 +1038,21 @@ class Harness:
         )
         yield events.Compacted(compaction_id, tokens_after)
 
-    async def _auto_compact(self, at: float, running: bool) -> AsyncGenerator[events.Event, None]:
-        """Compact when the next request would reach ``at`` of the context window.
+    async def _auto_compact(self, at: float, at_tokens: int, running: bool) -> AsyncGenerator[events.Event, None]:
+        """Compact when the next request would reach ``at`` of the context window
+        or ``at_tokens`` tokens, whichever comes first (0: that one off; the share
+        needs a known window, the count does not).
         ``running``: a turn is in progress, so only older turns may be summarized
-        and a compaction that cannot get under ``at`` counts as failed. Sets
+        and a compaction that cannot get under the limit counts as failed. Sets
         ``_auto_compact_failed``."""
-        from moka_code import settings
-
         self._auto_compact_failed = False
         window = self._context_window()
-        if at <= 0 or not window:
+        limits = ([at * window] if at > 0 and window else []) + ([at_tokens] if at_tokens > 0 else [])
+        if not limits:
             return
+        limit = min(limits)
         used = self.context_estimate()
-        if used < at * window:
+        if used < limit:
             return
         result: Dict[str, Any] = {}
         try:
@@ -1063,10 +1066,10 @@ class Harness:
                 f"Auto-compact failed: {result.get('message', 'unknown error')}")
             return
         after = result["tokens_after"]
-        if running and after >= at * window:
+        if running and after >= limit:
             self._auto_compact_failed = True
-            yield events.Notice(
-                f"Still {after * 100 // window}% full after compacting; nothing more to summarize", "error")
+            full = f"{after * 100 // window}% full" if window else f"{after} tokens"
+            yield events.Notice(f"Still {full} after compacting; nothing more to summarize", "error")
 
     async def check_connection(self) -> bool:
         """Check if the LLM server is reachable."""
@@ -1804,7 +1807,8 @@ class Harness:
                 yield note
             # A running turn that has filled the window pauses here, between two
             # requests, to compact; it then carries on from the summary.
-            async for notice in self._auto_compact(settings.config.context_compact_stop_at, running=True):
+            async for notice in self._auto_compact(settings.config.context_compact_stop_at,
+                                                settings.config.context_compact_stop_at_tokens, running=True):
                 yield notice
             if self._auto_compact_failed:
                 self.state = AgentState.IDLE
@@ -1908,7 +1912,8 @@ class Harness:
         self.state = AgentState.IDLE
 
         # The turn is done: compact if it ended over the soft limit, before the next.
-        async for notice in self._auto_compact(settings.config.context_compact_at, running=False):
+        async for notice in self._auto_compact(settings.config.context_compact_at,
+                                            settings.config.context_compact_at_tokens, running=False):
             yield notice
 
         yield events.Done()

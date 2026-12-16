@@ -93,6 +93,7 @@ Some useful starting points:
 - `context.max_image_mb`: maximum image size
 - `context.sessions`: how many conversations to retain per project
 - `context.compact_at`: when to auto-compact, as a fraction of the context window
+- `context.compact_at_tokens`: when to auto-compact, as a number of tokens; with `compact_at`, whichever comes first
 - `debug.log_enabled`: write a debug log
 
 The commented defaults in the files are the authoritative reference. Run
