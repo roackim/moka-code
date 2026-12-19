@@ -393,7 +393,7 @@ DEFAULT_SERVERS_TOML = """\
 ## Apply with /reload, or /config servers.
 ## A line starting with # is a setting to uncomment; ## is help.
 ## One table per server; the name is yours (shown by /model).
-## A table named after its type (openrouter, deepseek) needs no type.
+## A table named after its type (openrouter, deepseek, mistral) needs no type.
 
 """ + "".join(f"{_rule(cls.label)}\n\n{cls.template}\n" for cls in REGISTRY.values()) + f"""\
 {_rule("Technical settings")}

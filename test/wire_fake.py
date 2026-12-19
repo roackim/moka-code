@@ -305,3 +305,25 @@ DEEPSEEK_USAGE = {"usage": {
     "prompt_tokens_details": {"cached_tokens": 12},
     "prompt_cache_hit_tokens": 12, "prompt_cache_miss_tokens": 8,
     "completion_tokens_details": {"reasoning_tokens": 5}}}
+
+
+# -- Mistral ----------------------------------------------------------------------
+
+# GET /v1/models: live shape observed from api.mistral.ai/v1/models (2026-12-19).
+MISTRAL_MODELS = json.loads("""
+{"object": "list", "data": [
+ {"id": "mistral-large-latest", "object": "model", "owned_by": "mistralai",
+  "max_context_length": 1048576,
+  "capabilities": {"completion_chat": true, "function_calling": true,
+                   "reasoning": true, "vision": true},
+  "reasoning_efforts": ["high", "low", "medium"]},
+ {"id": "codestral-latest", "object": "model", "owned_by": "mistralai",
+  "max_context_length": 256000,
+  "capabilities": {"completion_chat": true, "function_calling": true,
+                   "reasoning": false, "vision": false},
+  "reasoning_efforts": null},
+ {"id": "mistral-embed", "object": "model", "owned_by": "mistralai",
+  "max_context_length": 8192,
+  "capabilities": {"completion_chat": false, "embedding": true, "vision": false},
+  "reasoning_efforts": null}]}
+""")

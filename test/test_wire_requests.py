@@ -75,6 +75,7 @@ SIMPLE = HISTORY[:2]
 LLAMACPP = {"type": "llamacpp", "base_url": "http://h/v1"}
 OPENROUTER = {"type": "openrouter"}
 DEEPSEEK = {"type": "deepseek"}
+MISTRAL = {"type": "mistral"}
 
 
 @pytest.fixture
@@ -579,6 +580,73 @@ def test_deepseek_sends_every_turns_reasoning_content_even_empty(fake, tmp_path,
 def test_deepseek_needs_preserved_thinking_with_tools():
     endpoint = make_endpoint(DEEPSEEK)
     assert (endpoint.needs_preserved_thinking(True), endpoint.needs_preserved_thinking(False)) == (True, False)
+
+
+# -- Mistral (docs.mistral.ai, probed 2026-12-19) -----------------------------------------
+
+def test_mistral_learns_its_facts_from_models_and_skips_non_chat(fake):
+    """``max_context_length``, ``capabilities.vision``, ``reasoning_efforts``;
+    non-chat models (``completion_chat: false``) are filtered out."""
+    fake.on("GET", "/v1/models", wire.json_response(wire.MISTRAL_MODELS))
+    endpoint = make_endpoint(MISTRAL)
+    assert learn(endpoint) == {
+        "mistral-large-latest": (1048576, True, ["low", "medium", "high"]),
+        "codestral-latest": (256000, False, [])}
+    assert fake.requests[0].url == "https://api.mistral.ai/v1/models"
+
+
+def test_mistral_states_no_context_window_is_unknown(fake):
+    fake.on("GET", "/v1/models", wire.json_response({"data": [{"id": "x", "object": "model"}]}))
+    assert learn(make_endpoint(MISTRAL)) == {"x": (None, None, [])}
+
+
+@pytest.mark.parametrize("effort, expected", [
+    ("high", {"reasoning_effort": "high"}), ("low", {"reasoning_effort": "low"}), (None, {})])
+def test_mistral_effort_is_reasoning_effort(fake, effort, expected):
+    fake.on("POST", "/v1/chat/completions", wire.openai_stream())
+    run_chat(make_endpoint(MISTRAL, effort=effort), SIMPLE, TOOLS)
+    body = chat_body(fake)
+    assert {k: v for k, v in body.items() if k == "reasoning_effort"} == expected
+
+
+def test_mistral_reads_structured_thinking_and_text_chunks(fake):
+    fake.on("POST", "/v1/chat/completions", wire.openai_stream(text="", deltas=(
+        {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "2+2"}]}]},
+        {"content": [{"type": "thinking", "thinking": []}, {"type": "text", "text": "Four"}]},
+    ), usage=wire.DEEPSEEK_USAGE))
+    chunks = []
+    run_chat(make_endpoint(MISTRAL), SIMPLE, chunks=chunks)
+    assert "".join(c.reasoning for c in chunks) == "2+2"
+    assert "".join(c.text for c in chunks) == "Four"
+    [usage] = [c.usage for c in chunks if c.usage]
+    assert (usage.prompt_tokens, usage.cached_prompt_tokens, usage.reasoning_tokens) == (20, 12, 5)
+
+
+def test_mistral_replays_thinking_blocks_never_reasoning_content(fake, tmp_path, monkeypatch):
+    """Mistral rejects ``reasoning_content`` with HTTP 422; stored reasoning goes
+    back inside structured ``content`` thinking blocks."""
+    fake.on("POST", "/v1/chat/completions", wire.openai_stream())
+    history = _two_turns({"type": "mistral", "model": "m"})
+    messages = _tool_loop_request(fake, tmp_path, monkeypatch, make_endpoint(MISTRAL), True, history)
+    assistants = [m for m in messages if m["role"] == "assistant"]
+    assert all("reasoning_content" not in m for m in assistants)
+    assert assistants[0]["content"] == [
+        {"type": "thinking", "thinking": [{"type": "text", "text": "old thought"}]},
+        {"type": "text", "text": "old answer"},
+    ]
+    assert assistants[1]["content"] == [
+        {"type": "thinking", "thinking": [{"type": "text", "text": "why I call"}]},
+    ]
+
+
+def test_mistral_omits_thinking_block_when_turn_had_no_reasoning(fake, tmp_path, monkeypatch):
+    fake.on("POST", "/v1/chat/completions", wire.openai_stream())
+    history = _two_turns({"type": "mistral", "model": "m"})
+    history[1].pop("reasoning")
+    messages = _tool_loop_request(fake, tmp_path, monkeypatch, make_endpoint(MISTRAL), True, history)
+    assistants = [m for m in messages if m["role"] == "assistant"]
+    assert all("reasoning_content" not in m for m in assistants)
+    assert assistants[0]["content"] == "old answer"
 
 
 # -- openai-compatible (re-added 2026-10-06) ----------------------------------------------
